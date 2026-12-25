@@ -9,7 +9,8 @@ Generated questions become the repetition practice for **my own vocab and gramma
 items, and not mixed into WaniKani sessions). A scheduled job builds a **daily set of about 10
 questions** chosen by need: items starting to slip, a few new ones, known confusions. Each wrong
 answer choice is tagged with the misunderstanding it reveals, so every answer updates the right
-item. SM-2's due dates are dropped for these items because my practice is irregular.
+item. Timing comes from **FSRS** (which items are ready for review), ranking from the **logistic
+model** (which of those to do today).
 
 ## How question generation works today (for reference)
 
@@ -54,7 +55,12 @@ item. SM-2's due dates are dropped for these items because my practice is irregu
 - [ ] Turn the `lessons` cron into a daily planning run at a fixed local time (set
       `schedule_timezone`): pick today's ~10 targets, generate questions for them, build the bundle.
       Opening the app then never waits on generation.
-- [ ] Selection (no due dates for my own vocab and grammar):
+- [ ] Selection, in two steps:
+  - **Timing (FSRS):** an item becomes a candidate when FSRS's predicted recall drops below a target
+    (start around 85–90%). FSRS tracks each item's stability and difficulty, gives recall at any
+    moment (so breaks are handled), rewards reviews made after forgetting set in (spacing effect),
+    and is fit to my own history.
+  - **Ranking (logistic model, item 3):** order today's candidates, then fill the ~10 slots:
   - mostly items in the "starting to slip" band (predicted recall around 70–85%), not simply the
     lowest, which keeps serving hopeless items;
   - a small quota of new items;
@@ -70,8 +76,17 @@ item. SM-2's due dates are dropped for these items because my practice is irregu
       DB (time since last review, prior right/wrong, last answer, type, length, kanji rarity,
       look-alikes).
 - [ ] Retrain weekly (a scheduled job running the analysis code).
-- Note: the model has no spacing effect, so use it to rank *what* to practice, not to set long-term
-  intervals. Later, try FSRS as the forecast once item 1 has produced clean data.
+- Note: the model has no spacing effect, so it ranks *what* to practice; FSRS sets the timing.
+
+### 3b. FSRS for timing
+- [ ] Replace SM-2 for my own vocab and grammar with per-item FSRS state (stability, difficulty),
+      updated on each answer via item 5's tags.
+- [ ] Measure elapsed time in fractional days (py-fsrs counts whole days; same-day reviews otherwise
+      get recall 1.0, see the report's pitfall 5).
+- [ ] Wait for clean data after item 1, refit FSRS's parameters on my history, and check its
+      predictions (log loss, calibration) before trusting its timing. In the project it predicted
+      poorly, mostly because of the bug-distorted vocab data and missing early history.
+- [ ] Pick the target recall with the 10-a-day budget in mind; revisit as the banks grow.
 
 ### 4. Look-alikes: pick targets from real confusions *(uses the typed-answer data)*
 - [ ] Replace the random choice in `build_lookalike_questions` with a weighted one: past confusions
