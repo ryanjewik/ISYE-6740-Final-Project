@@ -1,0 +1,9 @@
+log,model,settings,log_loss,auc,diff_vs_lr,ci_low,ci_high
+WaniKani,Logistic regression (ours),,0.335938,0.838403,0.0,0.0,0.0
+WaniKani,Gradient-boosted trees,"{'max_depth': 2, 'learning_rate': 0.1, 'max_iter': 100, 'min_samples_leaf': 20, 'l2_regularization': 1.0}",0.354874,0.773973,0.018936,-0.001389,0.042781
+WaniKani,Random forest,"{'max_depth': 4, 'min_samples_leaf': 30, 'max_features': 0.5}",0.335101,0.82895,-0.000837,-0.011559,0.009269
+WaniKani,"SVM (RBF, Platt-scaled)","{'C': 1, 'gamma': 0.1}",0.414095,0.505954,0.078157,0.053721,0.101973
+SM-2 vocab,Logistic regression (ours),,0.618326,0.527197,0.0,0.0,0.0
+SM-2 vocab,Gradient-boosted trees,"{'max_depth': 2, 'learning_rate': 0.03, 'max_iter': 100, 'min_samples_leaf': 20, 'l2_regularization': 1.0}",0.623008,0.540495,0.004682,-0.028707,0.036845
+SM-2 vocab,Random forest,"{'max_depth': None, 'min_samples_leaf': 10, 'max_features': 0.5}",0.639695,0.528238,0.021369,-0.025125,0.065499
+SM-2 vocab,"SVM (RBF, Platt-scaled)","{'C': 0.1, 'gamma': 0.01}",0.611295,0.569174,-0.007031,-0.032472,0.018585
