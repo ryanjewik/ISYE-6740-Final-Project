@@ -29,6 +29,7 @@ python 07_lookalike_confusion.py # H3: do wrong answers name the look-alike? vs.
 python 08_rolling.py             # weekly rolling-origin evaluation
 python 09_simulation.py          # scheduler simulation (about 6 minutes; needs fsrs)
 python 06_report_figures.py      # forest plot and simulation figure from saved results
+python 10_more_models.py         # post-project: trees and SVM vs logistic regression
 ```
 
 | File | What it holds |
