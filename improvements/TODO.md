@@ -27,8 +27,7 @@ Steps are in the order to build them; each depends on the ones above it.
 - [ ] CloudWatch metric filter on "Generation failed" in the `lessons` log group, plus an alarm
       that emails me (SNS). Also alarm when several runs in a row draft 0 questions.
 - [ ] Set up a low-balance alert or auto-reload for API credits in the Anthropic Console.
-- [ ] Once tracing exists (step 6e), store each run's trace ID on its `generation_runs` row and
-      in its log line.
+- Tracing (trace IDs on runs and log lines) comes later, in step 10.
 
 ### 1. Fix: practice answers shouldn't advance SM-2 (bug)
 - [ ] In `answer_question` (`backend/app/api/routes.py`), stop running `next_schedule` on every card
@@ -203,11 +202,8 @@ Steps are in the order to build them; each depends on the ones above it.
       time); `look_up_word` as a `@tool` run by LangGraph's `ToolNode`; model calls through
       `ChatAnthropic` (`with_structured_output` for drafts and verdicts, `bind_tools` for the
       verifier). Which items to test stays SQL + FSRS.
-- [ ] **LangSmith tracing** (free Developer plan: 1 seat, 5k traces a month; one daily run is about
-      30 a month). Flush traces before the Lambda handler returns. API key in Parameter Store.
-      Traces include my vocab and grammar data and are stored by LangSmith.
-- [ ] Check the Lambda zip still fits under 50 MB with `langgraph`, `langchain-core`,
-      `langchain-anthropic` and `langsmith` added.
+- [ ] Check the Lambda zip still fits under 50 MB with `langgraph`, `langchain-core` and
+      `langchain-anthropic` added (plus `langsmith` in step 10).
 - Cost: well under $1/month (Lambda compute ~cents, S3 storage ~cents, Step Functions inside its
   4,000 free transitions a month).
 
@@ -249,6 +245,43 @@ Steps are in the order to build them; each depends on the ones above it.
       compare later outcomes.
 - [ ] Randomize a small share of practice timing to measure the spacing effect, which the report
       found the current data can't show.
+
+### 10. Observability: LangSmith for the agent, X-Ray for everything (last)
+Last on purpose: it doesn't make the questions better. It gives control, catches failures like
+step 0's faster, and shows where time and money go. Every part is within a free tier at this
+volume.
+
+- [ ] **One instrumentation, OpenTelemetry.** Use the AWS Distro for OpenTelemetry (ADOT) Python
+      Lambda layer, not the X-Ray SDK: the X-Ray SDKs and daemon entered maintenance mode on
+      Feb 25, 2026 and reach end of support on Feb 25, 2027, and AWS recommends OpenTelemetry for
+      sending traces to X-Ray. The layer sits outside the zip (it still counts toward Lambda's
+      unzipped size limit).
+- [ ] **X-Ray as the single place to follow a run:**
+  - turn on tracing in Terraform: `tracing_config { mode = "Active" }` on the Lambdas and
+    `tracing_configuration { enabled = true }` on the Step Functions state machine, so one trace
+    covers Scheduler → Step Functions → embed → lessons;
+  - auto-instrument the libraries the app already uses: `httpx` (WaniKani API, Anthropic SDK),
+    `asyncpg` / SQLAlchemy (Supabase queries), `botocore` (S3, Parameter Store, EventBridge);
+  - IAM: `AWSXRayDaemonWriteAccess` (or the equivalent permissions) on each Lambda role.
+- [ ] **LangSmith for the agent detail, in hybrid mode:** `LANGSMITH_OTEL_ENABLED=true` sends each
+      LangGraph run to LangSmith (full prompts, responses, tool calls, tokens) and also emits the
+      same steps as OpenTelemetry spans, which the ADOT layer forwards to X-Ray. So the X-Ray trace
+      shows the agent's steps and timing, and LangSmith holds the full text.
+  - free Developer plan: 1 seat, 5k traces a month (one daily run is about 30 a month);
+  - API key in Parameter Store; flush traces before the Lambda handler returns;
+  - traces include my vocab and grammar data and are stored by LangSmith;
+  - keep large prompt text out of the X-Ray spans (X-Ray limits segment size); the full text lives
+    in LangSmith.
+- [ ] **Link the three records:**
+  - put the trace ID in every log line (OpenTelemetry logging instrumentation), so CloudWatch
+    logs open from the X-Ray trace;
+  - store the X-Ray trace ID and the LangSmith run URL on each `generation_runs` row.
+  Logs stay in CloudWatch, run summaries stay in Supabase, and X-Ray is where they meet.
+- [ ] **Watch the cold-start cost:** the ADOT layer adds start-up time and memory. Fine for the
+      daily batch functions (`embed`, `lessons`); for `api`, which the phone waits on, measure
+      before turning it on, or trace only a sample of requests.
+- Cost: $0 at this volume. X-Ray's free tier is 100k traces recorded and 1M retrieved or scanned
+  a month, and traces are kept 30 days. LangSmith's free tier is 5k traces a month, kept 14 days.
 
 ## Reference: how question generation works today
 
