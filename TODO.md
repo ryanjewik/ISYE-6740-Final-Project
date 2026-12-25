@@ -125,9 +125,16 @@ Steps are in the order to build them; each depends on the ones above it.
 
 - [ ] Add a kana `reading` field to the grammar details step (handles patterns with kanji, like
       ～上で → うえで). Vocab already has readings.
-- [ ] Kanji components from a fixed reference file (e.g. KRADFILE from EDRDG; check its licence),
-      stored with the code like `jlpt_kanji.json`. WaniKani's similar-kanji list can be a second
-      source, used as reference data only.
+- [ ] **Where the similarity data comes from:**
+  - *Kanji components:* KRADFILE and KRADFILE2 from EDRDG (https://www.edrdg.org/krad/kradinf.html),
+    which map each kanji to its parts. Convert once to a JSON file stored with the code, like
+    `jlpt_kanji.json`. Licence (https://www.edrdg.org/edrdg/licence.html) is Creative Commons
+    Attribution-ShareAlike: credit EDRDG, and the converted file stays under the same licence.
+  - *WaniKani similar kanji:* already in the database. The sync job stores each subject's
+    `visually_similar_subject_ids`, so there's nothing new to download. Covers WaniKani's kanji
+    only, and is used as reference data only.
+  - *Sound and slot:* no list needed; computed from readings and formations already in the database.
+  - *Commonly confused (Claude):* the details-step field below.
 - [ ] In the details call that already runs, also ask Claude for patterns or words *commonly* confused
       with this one (in general, not from my bank), stored as text and matched against the bank as
       items arrive. The prompt stays the same size however big the bank gets.
@@ -138,9 +145,17 @@ Steps are in the order to build them; each depends on the ones above it.
       contrast questions at a lower rate; strong confusions confirm within a few wrong answers.
 
 **6e. Infra: embed in a batch, then plan (Step Functions)**
+- [ ] **Embedding model:** `intfloat/multilingual-e5-small` on Hugging Face (MIT licence, about 100
+      languages including Japanese and English, 384-dimension vectors → `vector(384)` in pgvector).
+      The official repo has an ONNX export (~470 MB, fp32); quantize it to int8 (~120 MB) with ONNX
+      Runtime's quantization tool rather than relying on a third-party copy. Pin the Hugging Face
+      commit, upload the model and tokenizer to S3 once, and use `repo@commit` as the stored
+      `embedding_model` value. Inputs get the model's `query: ` prefix (same prefix on both sides,
+      since this is item-to-item similarity). Check the vectors on known pairs (ために / ように should
+      be close, ために / ばかり far) before trusting it.
 - [ ] `embed` function, self-hosted model: **a fourth Lambda from a second zip.** `build_lambda.py`
-      also writes `embed.zip` (app code + an `embed` dependency group: ONNX Runtime, tokenizer); a
-      small multilingual embedding model lives in S3 and downloads to `/tmp` on cold start. Its own
+      also writes `embed.zip` (app code + an `embed` dependency group: ONNX Runtime, tokenizer); the
+      model downloads from S3 to `/tmp` on cold start. Its own
       resource (not the `api`/`sync`/`lessons` `for_each`), ~2 GB memory, reserved concurrency 1.
       Same python3.12 / x86_64 as the others.
 - [ ] The handler first counts rows with `embedding IS NULL OR embedding_model <> :current` and
