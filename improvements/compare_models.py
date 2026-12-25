@@ -1,22 +1,28 @@
 """Post-project exploration: do tree models or an SVM beat logistic regression?
 
-Same date split, features and item-level bootstrap as 02_models.py. Each model's settings are
-chosen on the last quarter of the training period (time-ordered), then it is refit on all
-training reviews and scored on the test period. The SVM's scores are turned into probabilities
-with Platt scaling (sklearn's probability=True), since log loss needs probabilities.
+Same date split, features and item-level bootstrap as ../project/02_models.py, whose modules it
+imports; it reads the same ../project/data/. Each model's settings are chosen on the last quarter
+of the training period (time-ordered), then it is refit on all training reviews and scored on the
+test period. The SVM's scores are turned into probabilities with Platt scaling (sklearn's
+probability=True), since log loss needs probabilities.
 
-Writes results/more_models.csv.
+Writes improvements/results/more_models.csv.
 """
+import sys
 import warnings
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
 from sklearn.ensemble import HistGradientBoostingClassifier, RandomForestClassifier
 from sklearn.svm import SVC
 
-from common import HERE, date_split
-from features import TIME, columns, vocab_frame, wk_frame
-from models import LogisticRegressionGD, Standardizer, auc, log_loss, paired_bootstrap
+OUT = Path(__file__).resolve().parent / "results"
+sys.path.insert(0, str(OUT.parent.parent / "project"))  # the course project's modules
+
+from common import date_split  # noqa: E402
+from features import TIME, columns, vocab_frame, wk_frame  # noqa: E402
+from models import LogisticRegressionGD, Standardizer, auc, log_loss, paired_bootstrap  # noqa: E402
 
 warnings.filterwarnings("ignore")
 
@@ -70,4 +76,4 @@ for log, (df, groups) in [("WaniKani", wk_frame()), ("SM-2 vocab", vocab_frame()
             ci = "" if r["model"].startswith("Logistic") else f"  vs LR {r['diff_vs_lr']:+.3f} [{r['ci_low']:+.3f}, {r['ci_high']:+.3f}]"
             print(f"  {r['model']:28s} log loss {r['log_loss']:.3f}  AUC {r['auc']:.3f}{ci}  {r['settings']}")
 
-pd.DataFrame(rows).round(6).to_csv(HERE / "results" / "more_models.csv", index=False)
+pd.DataFrame(rows).round(6).to_csv(OUT / "more_models.csv", index=False)

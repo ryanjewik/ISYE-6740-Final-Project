@@ -1,7 +1,8 @@
 # TODO: putting the findings to work in wanikanianiki
 
 Running list of follow-ups from this project, for the
-[wanikanianiki](https://github.com/ryanjewik/wanikanianiki) app. File paths refer to that repo.
+[wanikanianiki](https://github.com/ryanjewik/wanikanianiki) app. File paths refer to that repo,
+except those starting with `project/` or `improvements/`, which are in this one.
 
 ## The plan in one paragraph
 
@@ -141,8 +142,9 @@ Steps are in the order to build them; each depends on the ones above it.
 - [ ] Store each item's top ~3 neighbours per kind as **candidate** pairs, one row per pair, so old
       items never need recomputing when a new one arrives.
 - [ ] **Confirm** a candidate when I pick the partner's option clearly more often than chance among
-      the wrong options (the test in `07_lookalike_confusion.py`). Until then, candidates appear as
-      contrast questions at a lower rate; strong confusions confirm within a few wrong answers.
+      the wrong options (the test in `project/07_lookalike_confusion.py`). Until then, candidates
+      appear as contrast questions at a lower rate; strong confusions confirm within a few wrong
+      answers.
 
 **6e. Infra: embed in a batch, then plan (Step Functions)**
 - [ ] **Embedding model:** `intfloat/multilingual-e5-small` on Hugging Face (MIT licence, about 100
@@ -152,9 +154,10 @@ Steps are in the order to build them; each depends on the ones above it.
       commit, upload the model and tokenizer to S3 once, and use `repo@commit` as the stored
       `embedding_model` value. Inputs get the model's `query: ` prefix (same prefix on both sides,
       since this is item-to-item similarity). Check the vectors on known pairs (ために / ように should
-      be close, ために / ばかり far) before trusting it.
+      be close, ために / ばかり far) before trusting it: `improvements/embedding_check.py` does this.
 - [ ] `embed` function, self-hosted model: **a fourth Lambda from a second zip.** `build_lambda.py`
-      also writes `embed.zip` (app code + an `embed` dependency group: ONNX Runtime, tokenizer); the
+      also writes `embed.zip` (app code + an `embed` dependency group: ONNX Runtime,
+      `tokenizers<1`); the
       model downloads from S3 to `/tmp` on cold start. Its own
       resource (not the `api`/`sync`/`lessons` `for_each`), ~2 GB memory, reserved concurrency 1.
       Same python3.12 / x86_64 as the others.
@@ -162,7 +165,10 @@ Steps are in the order to build them; each depends on the ones above it.
       returns before loading the model if there are none. Otherwise it embeds the whole batch,
       computes the features, finds neighbours and writes the pairs. Re-confirming an edited item
       clears its embedding; changing models re-embeds everything once.
-- [ ] Embeddings in Supabase with pgvector; `pg_trgm` for readings.
+- [ ] Embeddings in Supabase with pgvector; `pg_trgm` for readings. Check that `pg_trgm` treats kana
+      as word characters in Supabase's database locale (it drops characters it doesn't count as
+      alphanumeric); if not, compute the kana-bigram similarity in the `embed` function instead
+      (as `embedding_check.py` does).
 - [ ] Step Functions state machine `daily-plan`, started by EventBridge Scheduler at a local time:
       1. **Embed** → `embed` fn (retry ×2; on failure continue, since questions shouldn't wait on
          embeddings);
@@ -186,8 +192,8 @@ Steps are in the order to build them; each depends on the ones above it.
 - [ ] **Look-alike and sound-alike vocab:** use step 6d's candidate pairs (same `embed` pipeline,
       kanji components plus WaniKani's `visually_similar_subject_ids` as reference data only, no
       WaniKani items or schedules) and build contrast questions where I actually confuse them, found
-      with the wrong-answer test from `07_lookalike_confusion.py`. In WaniKani the confusion was strong: 26
-      wrong answers named the look-alike vs 0.70 expected by chance.
+      with the wrong-answer test from `project/07_lookalike_confusion.py`. In WaniKani the
+      confusion was strong: 26 wrong answers named the look-alike vs 0.70 expected by chance.
 - [ ] **Mistake-type hints:** tell the generator each target's weak spot (meaning-miss vs reading-miss
       rate): "you miss the reading" → write a reading question. In WaniKani, 17.5% of kanji reviews
       had a wrong reading vs 5.6% a wrong meaning.
@@ -204,7 +210,7 @@ Steps are in the order to build them; each depends on the ones above it.
 - Project results, for reference only (WaniKani data, which the app's ranker won't use):
   logistic regression 0.336 test log loss; random forest 0.335 (tie: −0.001 [−0.012, +0.009]);
   gradient-boosted trees 0.355; SVM 0.414. On vocab, none differed from logistic regression. The
-  rerun on new data decides; `10_more_models.py` is the comparison script.
+  rerun on new data decides; `improvements/compare_models.py` is the comparison script.
 
 ### 9. Measure whether it helps
 - [ ] Study-habits analysis on existing data (`answer_events` has session, position, local hour,
