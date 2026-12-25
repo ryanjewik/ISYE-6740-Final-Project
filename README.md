@@ -86,3 +86,7 @@ interval, spaced reviews only, lesson time as the first gap, item-level bootstra
 the first half of training only (the first version leaked), shrinkage of cluster rates and
 scheduler-stage rates, Newton refits for bootstrap tests, damped Newton for the prior, and
 FSRS's whole-day clock.
+
+## Next steps
+
+Follow-ups for the app are tracked in [TODO.md](TODO.md).
