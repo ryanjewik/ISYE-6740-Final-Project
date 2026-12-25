@@ -203,7 +203,7 @@ Steps are in the order to build them; each depends on the ones above it.
       `ChatAnthropic` (`with_structured_output` for drafts and verdicts, `bind_tools` for the
       verifier). Which items to test stays SQL + FSRS.
 - [ ] Check the Lambda zip still fits under 50 MB with `langgraph`, `langchain-core` and
-      `langchain-anthropic` added (plus `langsmith` in step 10).
+      `langchain-anthropic` added (plus `langsmith[otel]` in step 10).
 - Cost: well under $1/month (Lambda compute ~cents, S3 storage ~cents, Step Functions inside its
   4,000 free transitions a month).
 
@@ -246,10 +246,10 @@ Steps are in the order to build them; each depends on the ones above it.
 - [ ] Randomize a small share of practice timing to measure the spacing effect, which the report
       found the current data can't show.
 
-### 10. Observability: LangSmith for the agent, X-Ray for everything (last)
+### 10. Observability: everything in X-Ray (last)
 Last on purpose: it doesn't make the questions better. It gives control, catches failures like
-step 0's faster, and shows where time and money go. Every part is within a free tier at this
-volume.
+step 0's faster, and shows where time goes. All telemetry stays in AWS: no third-party tracing
+service. Every part is within the free tier at this volume.
 
 - [ ] **One instrumentation, OpenTelemetry.** Use the AWS Distro for OpenTelemetry (ADOT) Python
       Lambda layer, not the X-Ray SDK: the X-Ray SDKs and daemon entered maintenance mode on
@@ -263,25 +263,32 @@ volume.
   - auto-instrument the libraries the app already uses: `httpx` (WaniKani API, Anthropic SDK),
     `asyncpg` / SQLAlchemy (Supabase queries), `botocore` (S3, Parameter Store, EventBridge);
   - IAM: `AWSXRayDaemonWriteAccess` (or the equivalent permissions) on each Lambda role.
-- [ ] **LangSmith for the agent detail, in hybrid mode:** `LANGSMITH_OTEL_ENABLED=true` sends each
-      LangGraph run to LangSmith (full prompts, responses, tool calls, tokens) and also emits the
-      same steps as OpenTelemetry spans, which the ADOT layer forwards to X-Ray. So the X-Ray trace
-      shows the agent's steps and timing, and LangSmith holds the full text.
-  - free Developer plan: 1 seat, 5k traces a month (one daily run is about 30 a month);
-  - API key in Parameter Store; flush traces before the Lambda handler returns;
-  - traces include my vocab and grammar data and are stored by LangSmith;
-  - keep large prompt text out of the X-Ray spans (X-Ray limits segment size); the full text lives
-    in LangSmith.
-- [ ] **Link the three records:**
+- [ ] **Agent steps into X-Ray, not LangSmith:** the `langsmith` package (`langsmith[otel]`) records
+      each LangGraph run (nodes, model calls, tool calls, token counts) and, in OpenTelemetry-only
+      mode, sends it as spans to the ADOT layer, which forwards them to X-Ray. Nothing goes to the
+      LangSmith service, so no LangSmith account or API key:
+      ```
+      LANGSMITH_TRACING=true
+      LANGSMITH_OTEL_ENABLED=true
+      LANGSMITH_OTEL_ONLY=true
+      OTEL_EXPORTER_OTLP_ENDPOINT=<the ADOT layer's local collector>
+      ```
+  - keep large prompt and response text out of the spans (X-Ray limits segment size). Text worth
+    keeping goes to Supabase with the run, next to the existing `verifier_note`: e.g. each
+    rejected draft and the verifier's reason.
+- [ ] **Link the records:**
   - put the trace ID in every log line (OpenTelemetry logging instrumentation), so CloudWatch
     logs open from the X-Ray trace;
-  - store the X-Ray trace ID and the LangSmith run URL on each `generation_runs` row.
+  - store the X-Ray trace ID on each `generation_runs` row.
   Logs stay in CloudWatch, run summaries stay in Supabase, and X-Ray is where they meet.
 - [ ] **Watch the cold-start cost:** the ADOT layer adds start-up time and memory. Fine for the
       daily batch functions (`embed`, `lessons`); for `api`, which the phone waits on, measure
       before turning it on, or trace only a sample of requests.
 - Cost: $0 at this volume. X-Ray's free tier is 100k traces recorded and 1M retrieved or scanned
-  a month, and traces are kept 30 days. LangSmith's free tier is 5k traces a month, kept 14 days.
+  a month; traces are kept 30 days.
+- Later, only if prompt iteration needs it: removing `LANGSMITH_OTEL_ONLY` and adding a key would
+  also send runs to LangSmith, for reading full prompts and testing prompt changes against saved
+  runs. Same code. Decided against for now: keep telemetry in AWS.
 
 ## Reference: how question generation works today
 
