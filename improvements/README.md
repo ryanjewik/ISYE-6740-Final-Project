@@ -5,7 +5,7 @@ Work done after the course project, aimed at the
 
 | File | What it is |
 | --- | --- |
-| [`TODO.md`](TODO.md) | The build plan, in order: make generation failures visible, fix the practice-answer bug, tagged answer choices, the generation pipeline (Step Functions outside, LangGraph and LangChain inside), FSRS timing, the daily plan, keeping the app and WaniKani separate, grammar memory and confusable pairs, smarter picking, a ranking model in shadow mode, measuring whether it helps, and observability in X-Ray. |
+| [`TODO.md`](TODO.md) | The build plan, in order: make generation failures visible, fix the practice-answer bug, tagged answer choices, FSRS timing, the daily plan, keeping the app and WaniKani separate, grammar memory and confusable pairs, smarter picking, a ranking model in shadow mode, measuring whether it helps, then migrating the pipeline to Step Functions with LangGraph and LangChain inside, and observability in X-Ray. |
 | [`compare_models.py`](compare_models.py) | Do tree models or an SVM beat the project's logistic regression? Reuses `../project/`'s code and data; writes `results/more_models.csv`. |
 | [`embedding_check.py`](embedding_check.py) | Runs the planned embedding model (`intfloat/multilingual-e5-small`, via ONNX Runtime) on a few grammar points and words with known answers, and checks that confusable pairs come out closer than unrelated ones. `--quantize` also checks the int8 copy planned for Lambda. |
 

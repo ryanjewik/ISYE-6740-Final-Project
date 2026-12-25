@@ -48,56 +48,7 @@ Steps are in the order to build them; each depends on the ones above it.
 - Why first: every model downstream learns from these right/wrong events, so they must land on the
   item that was actually tested.
 
-### 3. Generation pipeline: EventBridge + Step Functions outside, LangGraph inside
-Build the frame first, so every later step plugs in as a state or a node instead of being built
-into today's hand-written loop and ported later. Step 2's tag verifier is the first new node.
-
-**Outside: jobs in order (EventBridge Scheduler → Step Functions)**
-- [ ] EventBridge Scheduler starts a Step Functions state machine `daily-plan` once a day at a local
-      time (`schedule_expression_timezone`), replacing the `lessons` cron (`cron(0 7,19 * * ? *)`,
-      UTC by default):
-      1. **Embed** → `embed` fn (added in step 7e);
-      2. **Plan** → pick today's targets (step 5);
-      3. **Generate** → `lessons` fn running the LangGraph agent (below);
-      4. **Record** → write the `generation_runs` row: `completed` or `failed` with the error
-         (step 0).
-- [ ] Step Functions owns job-level retries and timeouts (retry each state ×2 with backoff; a failed
-      Embed continues to Plan); LangGraph owns retries inside generation. Keep the two separate.
-- [ ] IAM: the Scheduler role gets `states:StartExecution`; the state machine's role gets
-      `lambda:InvokeFunction` on the functions it runs.
-- [ ] Retire the `lessons` cron and the `lesson_demand` event rule (`LessonBundleClaimed`,
-      `VocabConfirmed`), so generation only runs inside the state machine.
-- Cost: inside Step Functions' free tier (4,000 state transitions a month; a daily run of 4–5
-  states with occasional retries is about 150).
-
-**Inside: the agent loop (LangGraph in the generate Lambda)**
-- [ ] Graph with a typed state, one node per step:
-      load context → draft → gate → verify answer → verify tags and target → enough verified?
-      → store. "Not enough" goes back to draft with only the rejected questions and the verifier's
-      reasons, up to N passes (today's `lesson_retry_passes`).
-  - **load context:** LangChain retrievers (below);
-  - **draft:** Opus via `ChatAnthropic.with_structured_output(DraftBatch)`;
-  - **gate:** today's Python checks (structure, repeats, variety), unchanged;
-  - **verify answer:** Sonnet with `look_up_word`, run by LangGraph's `ToolNode`;
-  - **verify tags and target:** Sonnet checks each wrong option's tag and that the question really
-    tests its target (step 2; grammar version in step 7b);
-  - **store:** only verified questions, with their tags.
-- [ ] Optional: a Postgres checkpointer, so a run that hits Lambda's 15-minute limit resumes where it
-      stopped (uses the psycopg driver, alongside the app's asyncpg).
-
-**LangChain: retrieval and tools**
-- [ ] Custom `BaseRetriever`s over my own tables (not LangChain's own pgvector table layout):
-      a target's confusion partners, its confirmed grammar explanation and examples, and the known
-      words closest in meaning to the target (using the target's stored vector as the query, so no
-      embedding model is needed at question time), so sentences use words I can read.
-- [ ] `look_up_word` as a LangChain `@tool`; model calls through `langchain-anthropic`'s
-      `ChatAnthropic` (`with_structured_output` for drafts and verdicts, `bind_tools` for the
-      verifier). Replaces today's `messages.parse` / `tool_runner`; same models.
-- [ ] Which items to test stays SQL + FSRS (steps 4 and 5): that's scheduling, not retrieval.
-- [ ] Check the Lambda zip still fits under 50 MB with `langgraph`, `langchain-core` and
-      `langchain-anthropic` added (plus `langsmith[otel]` in step 11).
-
-### 4. FSRS for timing (live from the start)
+### 3. FSRS for timing (live from the start)
 - [ ] Replace SM-2 for my own vocab and grammar with per-item FSRS state (stability, difficulty),
       updated on each tagged answer.
 - [ ] Start with FSRS's default parameters (it works without training). Refit them on my own history
@@ -109,21 +60,24 @@ into today's hand-written loop and ported later. Step 2's tag verifier is the fi
 - Why FSRS over SM-2: it uses time elapsed, so it knows how far each item has faded after a break,
   rewards reviews made after forgetting set in (spacing effect), and can be fit to my history.
 
-### 5. Daily plan on the schedule
+### 4. Daily plan on the schedule
 - [ ] A daily planning run at a fixed local time: pick today's ~10 targets, generate questions for
       them, build the bundle. Opening the app never waits on generation.
 - [ ] Selection:
   - candidates: items whose FSRS recall has dropped below the target;
-  - ranking: by FSRS recall at first (lowest first), until step 9 shows a better ranker;
+  - ranking: by FSRS recall at first (lowest first), until step 8 shows a better ranker;
   - a small quota of new items;
   - a cap on leeches (items failed repeatedly): send them to a mnemonic or contrast question
     instead of daily drilling;
-  - a grammar minimum (e.g. 3 of 10) so the set never turns into all vocab (details in step 7).
-- [ ] This is the **Plan** state of step 3's state machine (no separate cron).
+  - a grammar minimum (e.g. 3 of 10) so the set never turns into all vocab (details in step 6).
+- [ ] Until step 10: runs as the `lessons` function on its cron, moved to one run a day at a local
+      time (`schedule_timezone`). Retire the `lesson_demand` event rule (`LessonBundleClaimed`,
+      `VocabConfirmed`) so generation only happens in the daily run. Step 10 makes this the
+      **Plan** state of the state machine.
 - [ ] If a day's bundle goes unused, the next run replaces it rather than stacking a backlog.
 - [ ] Start at 10 a day; revisit as the vocab and grammar banks grow.
 
-### 6. Scope: keep my systems and WaniKani's separate
+### 5. Scope: keep my systems and WaniKani's separate
 - [ ] Generated questions draw only from imported vocab and grammar. No WaniKani words (they already
       get WaniKani's reviews) and no WaniKani kanji look-alike questions.
 - [ ] Remove the current WaniKani look-alike questions from generated bundles
@@ -132,11 +86,11 @@ into today's hand-written loop and ported later. Step 2's tag verifier is the fi
       separately through step 2's tags.
 - Decided against: mixing vocab, grammar or look-alike items into WaniKani sessions.
 
-### 7. Grammar: give it a memory, and find confusable patterns
+### 6. Grammar: give it a memory, and find confusable patterns
 
-**7a. Memory per grammar point**
+**6a. Memory per grammar point**
 - [ ] Tables `grammar_srs_state` and `grammar_review_log` (like `srs_state` / `vocab_review_log`),
-      with FSRS (step 4) fed by step 2's tagged answers. Replaces `list_confirmed_grammar`'s
+      with FSRS (step 3) fed by step 2's tagged answers. Replaces `list_confirmed_grammar`'s
       "newest 20" with picking by need.
 - [ ] Track each point by **skill**, like vocab's two directions:
   - **choose** (pick the pattern for a sentence): every point starts here;
@@ -150,11 +104,11 @@ into today's hand-written loop and ported later. Step 2's tag verifier is the fi
       review. Bring the existing ~30 points in at 2–3 a day so they don't all come due together. Fit
       grammar's own FSRS parameters (separate from vocab's) after a few hundred grammar answers.
 
-**7b. Questions that test the point**
+**6b. Questions that test the point**
 - [ ] The planning run tells the generator the target point and skill. The verifier rejects
       questions that can be answered without that point.
 - [ ] Wrong-option tags for grammar (extends step 2):
-  - `grammar:<other point>`: confused the pattern with another one (feeds pair confirmation, 7d);
+  - `grammar:<other point>`: confused the pattern with another one (feeds pair confirmation, 6d);
   - `form:<point>`: right pattern, formed wrong (next questions target the form);
   - `vocab:<word>`: the miss belongs to a word, not the grammar.
 - [ ] A wrong option is only a fair trap if it fits the same slot in the sentence (same formation),
@@ -162,19 +116,19 @@ into today's hand-written loop and ported later. Step 2's tag verifier is the fi
 - [ ] Question types: fill the blank (choose), contrast for a confusable pair (choose), rewrite
       using the pattern (produce).
 
-**7c. Grammar in the daily plan (step 5)**
+**6c. Grammar in the daily plan (step 4)**
 - [ ] **Grammar minimum:** at least ~3 of the 10 questions target grammar every day. If fewer points
       are due, fill the rest in order: due points (lowest recall first), then *produce* or contrast
       questions on known points, then the points closest to due, reviewed a little early. FSRS uses
       the real elapsed time, so an early review just strengthens the memory a little less.
-- [ ] Combined vocab + grammar questions (step 6) put grammar into more of the set without taking
+- [ ] Combined vocab + grammar questions (step 5) put grammar into more of the set without taking
       vocab slots.
 - [ ] 1–2 new points a day. When one point of a confirmed pair is due, its question becomes a
       contrast question (cap ~3 contrasts a day).
 - [ ] Points missed repeatedly (e.g. 3 in a row): show the confirmed explanation and examples before
       the next question instead of drilling.
 
-**7d. Confusable pairs: computed once per item, confirmed by answers** (shared with vocab, step 8)
+**6d. Confusable pairs: computed once per item, confirmed by answers** (shared with vocab, step 7)
 - [ ] Compute three similarity features **once per item**, when it is embedded; never regenerate them.
 
 | Kind | Grammar example | Vocab example | Feature stored | Neighbour lookup |
@@ -205,7 +159,7 @@ into today's hand-written loop and ported later. Step 2's tag verifier is the fi
       appear as contrast questions at a lower rate; strong confusions confirm within a few wrong
       answers.
 
-**7e. Infra: the `embed` function (batch, before planning)**
+**6e. Infra: the `embed` function (batch, before planning)**
 - [ ] **Embedding model:** `intfloat/multilingual-e5-small` on Hugging Face (MIT licence, about 100
       languages including Japanese and English, 384-dimension vectors → `vector(384)` in pgvector).
       The official repo has an ONNX export (~470 MB, fp32); quantize it to int8 (~120 MB) with ONNX
@@ -228,20 +182,21 @@ into today's hand-written loop and ported later. Step 2's tag verifier is the fi
       as word characters in Supabase's database locale (it drops characters it doesn't count as
       alphanumeric); if not, compute the kana-bigram similarity in the `embed` function instead
       (as `embedding_check.py` does).
-- [ ] Add **Embed** as the first state of step 3's `daily-plan` state machine (retry ×2; on failure
-      continue, since questions shouldn't wait on embeddings). IAM: the state machine's role gets
-      `lambda:InvokeFunction` on `embed`; `embed`'s role gets `s3:GetObject` on the model file.
-      Uploads are embedded in the next daily batch, not one by one.
+- [ ] Until step 10: the daily `lessons` run starts by invoking `embed` and waiting for it (a direct
+      Lambda-to-Lambda call; on failure, log it and continue, since questions shouldn't wait on
+      embeddings). IAM: `lessons`' role gets `lambda:InvokeFunction` on `embed`; `embed`'s role
+      gets `s3:GetObject` on the model file. Uploads are embedded in the next daily batch, not one
+      by one. Step 10 turns this into the **Embed** state of the state machine.
 - Cost: well under $1/month (Lambda compute ~cents, S3 storage ~cents).
 
-**7f. Check it works**
+**6f. Check it works**
 - [ ] Log per answer: target point and skill, option picked and its tag, response time, question type.
 - [ ] Rerun the confirmation test on each pair over time: is the confused-pick rate falling? For a
       cleaner answer, randomly give half the confirmed pairs contrast questions and half plain ones
-      (step 10).
+      (step 9).
 
-### 8. Smarter picking within my own material
-- [ ] **Look-alike and sound-alike vocab:** use step 7d's candidate pairs (same `embed` pipeline,
+### 7. Smarter picking within my own material
+- [ ] **Look-alike and sound-alike vocab:** use step 6d's candidate pairs (same `embed` pipeline,
       kanji components plus WaniKani's `visually_similar_subject_ids` as reference data only, no
       WaniKani items or schedules) and build contrast questions where I actually confuse them, found
       with the wrong-answer test from `project/07_lookalike_confusion.py`. In WaniKani the
@@ -249,22 +204,26 @@ into today's hand-written loop and ported later. Step 2's tag verifier is the fi
 - [ ] **Mistake-type hints:** tell the generator each target's weak spot (meaning-miss vs reading-miss
       rate): "you miss the reading" → write a reading question. In WaniKani, 17.5% of kanji reviews
       had a wrong reading vs 5.6% a wrong meaning.
-- [ ] Include confusable pairs (this step and step 7) in the daily plan when one of the pair is due.
+- [ ] Include confusable pairs (this step and step 6) in the daily plan when one of the pair is due.
+- [ ] **Known words near the target:** a repository query for the known vocab closest in meaning to
+      each target (pgvector, using the target's stored vector, so no embedding model runs at
+      question time), passed to the generator so sentences use words I can read. Step 10 wraps it
+      as a LangChain retriever.
 
-### 9. Ranking model: run in the background, adopt when it wins
+### 8. Ranking model: run in the background, adopt when it wins
 - [ ] Once clean data from steps 1–2 has built up, train candidate rankers on my own vocab and grammar:
       logistic regression, random forest, gradient-boosted trees (and FSRS's own recall as the
       baseline). Same setup as the project: date split, item-level bootstrap intervals.
 - [ ] **Shadow mode:** each planning run logs every candidate model's predicted recall for the items
       it serves, without using them. After a few weeks, compare predictions with actual answers.
-- [ ] Switch step 5's ranking to a model only if it beats FSRS's recall with an interval that excludes
+- [ ] Switch step 4's ranking to a model only if it beats FSRS's recall with an interval that excludes
       zero; retrain weekly after that.
 - Project results, for reference only (WaniKani data, which the app's ranker won't use):
   logistic regression 0.336 test log loss; random forest 0.335 (tie: −0.001 [−0.012, +0.009]);
   gradient-boosted trees 0.355; SVM 0.414. On vocab, none differed from logistic regression. The
   rerun on new data decides; `improvements/compare_models.py` is the comparison script.
 
-### 10. Measure whether it helps
+### 9. Measure whether it helps
 - [ ] Study-habits analysis on existing data (`answer_events` has session, position, local hour,
       weekday): does accuracy drop late in long sessions, at certain hours, or after breaks? Feeds the
       planning-run time and the daily cap.
@@ -272,6 +231,58 @@ into today's hand-written loop and ported later. Step 2's tag verifier is the fi
       compare later outcomes.
 - [ ] Randomize a small share of practice timing to measure the spacing effect, which the report
       found the current data can't show.
+
+### 10. Generation pipeline: Step Functions outside, LangGraph and LangChain inside
+A migration, not a new feature: steps 3–9 are built in today's loop and cron first, then this step
+moves the working system into Step Functions, LangGraph and LangChain. Placed late on purpose, as a
+learning project with a known-good baseline to compare against.
+- [ ] **Baseline first:** before migrating, record a week of runs from the current pipeline (pass
+      rate, rejection reasons, retries, time and tokens per run). After migrating, run the same
+      days' inputs through the new pipeline and compare. The behaviour should match; the
+      structure is what changes.
+
+**Outside: jobs in order (EventBridge Scheduler → Step Functions)**
+- [ ] EventBridge Scheduler starts a Step Functions state machine `daily-plan` once a day at a local
+      time (`schedule_expression_timezone`), replacing step 4's daily `lessons` cron:
+      1. **Embed** → `embed` fn (replaces the direct call from step 6e);
+      2. **Plan** → pick today's targets (step 4);
+      3. **Generate** → `lessons` fn running the LangGraph agent (below);
+      4. **Record** → write the `generation_runs` row: `completed` or `failed` with the error
+         (step 0).
+- [ ] Step Functions owns job-level retries and timeouts (retry each state ×2 with backoff; a failed
+      Embed continues to Plan); LangGraph owns retries inside generation. Keep the two separate.
+- [ ] IAM: the Scheduler role gets `states:StartExecution`; the state machine's role gets
+      `lambda:InvokeFunction` on the functions it runs.
+- [ ] Retire the `lessons` cron (step 4 already retired the `lesson_demand` event rule), so
+      generation only runs inside the state machine.
+- Cost: inside Step Functions' free tier (4,000 state transitions a month; a daily run of 4–5
+  states with occasional retries is about 150).
+
+**Inside: the agent loop (LangGraph in the generate Lambda)**
+- [ ] Graph with a typed state, one node per step:
+      load context → draft → gate → verify answer → verify tags and target → enough verified?
+      → store. "Not enough" goes back to draft with only the rejected questions and the verifier's
+      reasons, up to N passes (today's `lesson_retry_passes`).
+  - **load context:** LangChain retrievers (below);
+  - **draft:** Opus via `ChatAnthropic.with_structured_output(DraftBatch)`;
+  - **gate:** today's Python checks (structure, repeats, variety), unchanged;
+  - **verify answer:** Sonnet with `look_up_word`, run by LangGraph's `ToolNode`;
+  - **verify tags and target:** Sonnet checks each wrong option's tag and that the question really
+    tests its target (built in steps 2 and 6b as plain verifier calls; here they become nodes);
+  - **store:** only verified questions, with their tags.
+- [ ] Optional: a Postgres checkpointer, so a run that hits Lambda's 15-minute limit resumes where it
+      stopped (uses the psycopg driver, alongside the app's asyncpg).
+
+**LangChain: retrieval and tools**
+- [ ] Custom `BaseRetriever`s over my own tables (not LangChain's own pgvector table layout),
+      wrapping the queries built earlier: a target's confusion partners (step 6d), its confirmed
+      grammar explanation and examples, and the known words near the target (step 7).
+- [ ] `look_up_word` as a LangChain `@tool`; model calls through `langchain-anthropic`'s
+      `ChatAnthropic` (`with_structured_output` for drafts and verdicts, `bind_tools` for the
+      verifier). Replaces today's `messages.parse` / `tool_runner`; same models.
+- [ ] Which items to test stays SQL + FSRS (steps 3 and 4): that's scheduling, not retrieval.
+- [ ] Check the Lambda zip still fits under 50 MB with `langgraph`, `langchain-core` and
+      `langchain-anthropic` added (plus `langsmith[otel]` in step 11).
 
 ### 11. Observability: everything in X-Ray (last)
 Last on purpose: it doesn't make the questions better. It gives control, catches failures like
