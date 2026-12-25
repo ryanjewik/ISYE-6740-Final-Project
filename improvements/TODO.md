@@ -17,6 +17,19 @@ runs in the background until the new data shows it helps.
 
 Steps are in the order to build them; each depends on the ones above it.
 
+### 0. Make generation failures visible (bug)
+- What happened: the Anthropic API key ran out of credits on Nov 24. The 68 runs since then each
+  drafted 0 questions in about 2 seconds, yet were recorded as `completed` ("no bundle had two
+  verified questions"). Lambda's error metric stayed at 0 because the handler catches the
+  exception. The only record was a CloudWatch warning, which is deleted after 14 days.
+- [ ] When generation fails, mark the `generation_runs` row `failed` with the error (status code
+      and message) instead of `completed`.
+- [ ] CloudWatch metric filter on "Generation failed" in the `lessons` log group, plus an alarm
+      that emails me (SNS). Also alarm when several runs in a row draft 0 questions.
+- [ ] Set up a low-balance alert or auto-reload for API credits in the Anthropic Console.
+- [ ] Once tracing exists (step 6e), store each run's trace ID on its `generation_runs` row and
+      in its log line.
+
 ### 1. Fix: practice answers shouldn't advance SM-2 (bug)
 - [ ] In `answer_question` (`backend/app/api/routes.py`), stop running `next_schedule` on every card
       linked to the question. Until step 2 lands, record practice answers without touching SM-2.
@@ -179,6 +192,22 @@ Steps are in the order to build them; each depends on the ones above it.
 - [ ] Retire the separate `lessons` cron and the `lesson_demand` event rule (`LessonBundleClaimed`,
       `VocabConfirmed`), so generation runs only after embeddings. Uploads are embedded in the
       next batch, not one by one.
+- [ ] **Agent loop in LangGraph, inside the generate step.** Step Functions orders the jobs (embed →
+      plan → generate → record) and retries whole jobs; LangGraph handles the loop inside
+      generation: load context → draft → gate → verify answer → verify tags and target →
+      enough verified? (retry only the rejected ones, with reasons, up to N passes) → store.
+      Build it together with step 2's tag verifier, the loop's first new step.
+- [ ] **LangChain for retrieval and tools:** custom `BaseRetriever`s over my own tables (a target's
+      confusion partners, confirmed grammar explanations, known words closest in meaning to the
+      target, using the target's stored vector as the query, so no model is needed at question
+      time); `look_up_word` as a `@tool` run by LangGraph's `ToolNode`; model calls through
+      `ChatAnthropic` (`with_structured_output` for drafts and verdicts, `bind_tools` for the
+      verifier). Which items to test stays SQL + FSRS.
+- [ ] **LangSmith tracing** (free Developer plan: 1 seat, 5k traces a month; one daily run is about
+      30 a month). Flush traces before the Lambda handler returns. API key in Parameter Store.
+      Traces include my vocab and grammar data and are stored by LangSmith.
+- [ ] Check the Lambda zip still fits under 50 MB with `langgraph`, `langchain-core`,
+      `langchain-anthropic` and `langsmith` added.
 - Cost: well under $1/month (Lambda compute ~cents, S3 storage ~cents, Step Functions inside its
   4,000 free transitions a month).
 
