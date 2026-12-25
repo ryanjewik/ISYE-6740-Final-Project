@@ -14,8 +14,7 @@ runs in the background until the new data shows it helps.
 
 ## Build order
 
-Steps are in the order to build them; each depends on the ones above it. What each step builds
-toward and which analysis it came from: [docs/roadmap.md](docs/roadmap.md).
+Steps are in the order to build them; each depends on the ones above it.
 
 ### 1. Fix: practice answers shouldn't advance SM-2 (bug)
 - [ ] In `answer_question` (`backend/app/api/routes.py`), stop running `next_schedule` on every card
