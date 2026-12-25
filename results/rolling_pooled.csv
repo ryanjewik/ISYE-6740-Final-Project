@@ -1,0 +1,9 @@
+log,model,folds,folds_better,n_test,pooled_log_loss,scheduler_log_loss,diff,ci_low,ci_high
+WaniKani,Constant,6,1,1330,0.393673,0.37016,0.023513,0.006374,0.040916
+WaniKani,Logistic regression,6,5,1330,0.354456,0.37016,-0.015704,-0.029546,-0.001451
+WaniKani,Half-life regression,6,5,1330,0.354798,0.37016,-0.015362,-0.03345,0.003273
+WaniKani,FSRS-6,6,2,1330,0.40557,0.37016,0.03541,0.010344,0.060157
+SM-2 vocab,Constant,6,4,627,0.604281,0.613686,-0.009405,-0.024057,0.004556
+SM-2 vocab,Logistic regression,6,3,627,0.625846,0.613686,0.01216,-0.01335,0.039075
+SM-2 vocab,Half-life regression,6,3,627,0.753487,0.613686,0.139801,0.068618,0.211595
+SM-2 vocab,FSRS-6,6,2,627,0.663106,0.613686,0.04942,-0.000288,0.098155

@@ -1,0 +1,816 @@
+% Compile with XeLaTeX (needed for the Japanese examples). On Overleaf: Menu > Compiler > XeLaTeX.
+\documentclass[11pt]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage{fontspec}
+\newfontfamily\jp{Noto Serif CJK JP}[Scale=0.95]
+\newcommand{\ja}[1]{{\jp #1}}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\graphicspath{{figures/}}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{caption}
+\captionsetup{font=small,labelfont=bf,skip=4pt}
+\usepackage{placeins}
+\usepackage[round,authoryear]{natbib}
+\setlength{\bibsep}{2pt}
+\usepackage[hidelinks]{hyperref}
+\usepackage{enumitem}
+\setlist{nosep,leftmargin=1.4em}
+\usepackage{xcolor}
+\usepackage[most]{tcolorbox}
+\newtcolorbox{plainbox}[1]{colback=gray!6,colframe=gray!50,boxrule=0.5pt,arc=2pt,
+  left=6pt,right=6pt,top=3pt,bottom=3pt,fonttitle=\bfseries\small,title={#1},
+  coltitle=black,colbacktitle=gray!18}
+\usepackage{tikz}
+\usetikzlibrary{positioning,arrows.meta,calc}
+% let figures and tables share pages with text instead of leaving half-empty pages
+\renewcommand{\topfraction}{0.9}
+\renewcommand{\bottomfraction}{0.8}
+\renewcommand{\textfraction}{0.1}
+\renewcommand{\floatpagefraction}{0.8}
+\setcounter{topnumber}{3}
+\setcounter{totalnumber}{4}
+
+\newcommand{\dt}{\Delta}
+
+\title{Evaluating Memory Models for Personalized Spaced Repetition Scheduling}
+\author{Group 414 \\ Team members: Ryan Jewik \\[2pt] \small ISYE 6740 Computational Data Analysis, Fall 2026}
+\date{December 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+\noindent Flashcard apps decide when to show a card again using fixed rules that ignore how the
+person using them actually forgets. Using ten weeks of my own reviews from a Japanese study app I
+built (1,946 WaniKani reviews and 1,790 vocabulary reviews), I train models that predict the chance
+I will remember an item. On WaniKani, a logistic regression I implemented predicts better than the
+scheduler's own information, on a held-out period and in five of six weekly checks; on my vocabulary
+deck, nothing beats a flat average. Typing a word from memory is \emph{not} forgotten faster than
+recognizing it. Kanji that look alike are mixed up far more often than chance (26 wrong answers named
+the look-alike, where chance predicts fewer than 1). Grouping items helps prediction a little, and a
+model trained on 1.1 million Duolingo answers does not transfer to me. Finally, a simulation shows
+that a scheduler built on my best prediction model would \emph{not} beat WaniKani's ladder: good
+prediction is not the same as understanding how reviews build memory.
+\end{abstract}
+
+% ---------------------------------------------------------------------------------------------
+\section{Problem Statement}
+
+People forget in a predictable way: right after studying you almost certainly remember, the chance
+drops as time passes, and each successful review makes the item fade more slowly afterwards
+\citep{ebbinghaus1885,cepeda2006}. \emph{Spaced repetition} apps show each item again just before
+you are likely to forget it. The apps used every day do this with fixed rules:
+\begin{itemize}
+\item \textbf{WaniKani} teaches kanji (Chinese characters used in Japanese), the \emph{radicals}
+they are built from, and \emph{vocabulary} words that use them. Each item climbs nine \emph{stages}
+with fixed waits (4 hours, 8 hours, 1 day, 2 days, 1 week, 2 weeks, 1 month, 4 months); a wrong
+answer moves it back down, and an item past the last stage is ``burned'' and never reviewed again
+\citep{wanikaniapi}.
+\item \textbf{SM-2} \citep{wozniak1994}, the rule behind Anki, waits 1 day, then 6 days, then
+multiplies the wait by an ``ease'' factor (about 2.5) after each correct answer, and starts over
+after a wrong one.
+\end{itemize}
+Neither rule gives a probability of remembering, and neither learns anything about its user.
+
+I study with WaniKani and with an app I built, which mirrors my WaniKani reviews and runs its own SM-2
+deck of textbook vocabulary, quizzed in two directions: \emph{recognition} (Japanese to English) and
+\emph{production} (English to typed Japanese). Because the app records every answer, it lets me ask:
+\emph{can a model trained on one learner's own history predict recall better than the information
+the scheduler already uses, and what does it reveal about how this learner forgets?} The proposal set
+out four hypotheses:
+\begin{enumerate}[label=\textbf{H\arabic*}]
+\item A model fitted to my reviews predicts recall better than the scheduler's own state.
+\item Production is forgotten faster than recognition.
+\item Kanji that look like other kanji I have studied are forgotten more often.
+\item Items fall into groups (clusters) that forget differently, and knowing the group improves
+prediction.
+\end{enumerate}
+Two further questions follow: whether a model of thousands of \emph{other} learners (Duolingo) is a
+useful starting point, and whether a model that predicts well would actually schedule better.
+
+Published work such as \citet{settles2016} and FSRS \citep{ye2022} builds models from millions of
+users. What is new here is a deep single-learner (``$n$-of-1'') study across two schedulers; a
+look-alike-kanji feature from WaniKani's own similarity list, checked against the text of my wrong
+answers; a test of why a population model fails to transfer; a simulation separating ``predicts
+well'' from ``schedules well''; and a record of how small personal data sets mislead when handled
+carelessly.
+
+% ---------------------------------------------------------------------------------------------
+\section{Background and Formulation}
+
+\paragraph{Forgetting curves.} Memory fades roughly exponentially \citep{ebbinghaus1885}. With a
+\emph{half-life} $h$, the time after which the chance of remembering has halved, recall after a gap
+of $\dt$ days is $p = 2^{-\dt/h}$: $p=1$ at $\dt=0$, $0.5$ at $\dt=h$, $0.25$ at $\dt=2h$. Reviewing
+lengthens the half-life, and a review helps more if the item had started to fade first: the
+\emph{spacing effect} \citep{cepeda2006}, which matters in Section~\ref{sec:sim}. Fixed rules (WaniKani,
+SM-2, Leitner boxes \citep{leitner1972}, Pimsleur's intervals \citep{pimsleur1967}) grow the wait on
+a set schedule; personalized methods estimate recall from data \citep{lindsey2014,settles2016,ye2022},
+and some choose review times by optimizing such a model \citep{tabibian2019}.
+
+\paragraph{Logistic regression.} Each review has an outcome $y_i$ (1 if correct, 0 if not) and a
+vector $x_i$ of facts known before answering: time since the last review, past right and wrong
+answers, item type, and so on (Section~\ref{sec:method}). Logistic regression adds these up with
+weights $\theta$ and squeezes the score into a probability with the S-shaped sigmoid,
+$p_i = \sigma(\theta^\top x_i)$, $\sigma(s)=1/(1+e^{-s})$. A positive weight makes remembering more
+likely. The weights maximize the average log-likelihood of the observed outcomes, minus a small
+penalty:
+\begin{equation}
+\ell(\theta) = \frac1n\sum_{i=1}^n \bigl[y_i\log p_i + (1-y_i)\log(1-p_i)\bigr]
+ - \frac{\lambda}{2}\lVert\theta_{-0}\rVert^2,
+\qquad
+\nabla\ell = \frac1n\sum_i (y_i-p_i)\,x_i - \lambda\theta_{-0},
+\label{eq:lr}
+\end{equation}
+where $\theta_{-0}$ excludes the intercept. Each review pushes the weights toward its features in
+proportion to how wrong the current prediction is ($y_i-p_i$); I follow this gradient uphill
+(\emph{gradient ascent}). The penalty ($\lambda=0.01$) guarantees a single best answer even when a
+feature perfectly separates right from wrong answers. For hypothesis tests I also use \emph{Newton's
+method}, which uses the curvature to take exact steps,
+$\theta \leftarrow \theta + (X^\top W X/n + \lambda M)^{-1}\nabla\ell$ with
+$W=\mathrm{diag}\{p_i(1-p_i)\}$ (Section~\ref{sec:pitfalls} explains why).
+
+\paragraph{Half-life regression (HLR).} \citet{settles2016} let the half-life depend on the features,
+$h_i = 2^{\theta^\top x_i}$, and predict $p_i = 2^{-\dt_i/h_i}$, so an often-correct item gets a long
+half-life. I fit HLR by maximizing the same log-likelihood, since each review is one right-or-wrong
+outcome. Using $\partial p_i/\partial\theta = p_i(\ln 2)^2(\dt_i/h_i)\,x_i$,
+\begin{equation}
+\nabla \ell_{\text{HLR}} = \frac1n\sum_i \frac{y_i-p_i}{1-p_i}\,(\ln 2)^2\,\frac{\dt_i}{h_i}\,x_i
+ - \lambda\theta_{-0}.
+\end{equation}
+This objective can have several peaks, so I start at the median gap and use the Adam optimizer. Note
+that HLR always predicts $p\to1$ right after a review; it cannot represent an item never really learned.
+
+\paragraph{FSRS.} The Free Spaced Repetition Scheduler \citep{ye2022,pyfsrs} tracks a card's
+\emph{stability} $S$ (about the days until recall drops to 90\%) and \emph{difficulty} $D$, and
+predicts $R(t) = (1 + F\,t/S)^{-w_{20}}$ with $F$ set so that $R(S)=0.9$. Its 21 parameters control
+how $S$ and $D$ change after each review. FSRS builds in the spacing effect, since stability grows
+more when recall had fallen lower. The logistic and half-life models do not: a correct review helps
+them by the same amount whenever it happens.
+
+\paragraph{Gaussian mixtures and BIC.} To find groups of similar items (H4), each item is summarized
+by a few numbers (such as its accuracy and its meaning and reading miss rates) and a \emph{Gaussian
+mixture} $\sum_{k=1}^K\pi_k\mathcal N(\mu_k,\Sigma_k)$ is fit by expectation--maximization
+\citep{dempster1977}: $K$ bell-shaped clouds, each with its own center, spread and size. More groups
+always fit better, so $K$ minimizes the \emph{Bayesian information criterion},
+$\mathrm{BIC}=m\ln N - 2\ln\hat L$ \citep{schwarz1978}, which rewards fit but charges for each of the
+$m$ parameters.
+
+\paragraph{Starting from a population model.} A model fit to Duolingo's published learner data
+\citep{settles2016data} gives weights $\theta_{\text{pop}}$. My personalized model penalizes distance
+from them:
+\begin{equation}
+\hat\theta_\lambda = \arg\max_\theta\;\ell_{\text{me}}(\theta) - \frac{\lambda}{2}\lVert\theta-\theta_{\text{pop}}\rVert^2.
+\label{eq:prior}
+\end{equation}
+$\lambda=0$ uses only my data; a very large $\lambda$ returns the population model. (In Bayesian terms
+this is the most likely $\theta$ under a prior centered on the population.) Duolingo has no kanji, no
+recognition/production split and no item groups, so only shared features can be used.
+
+\paragraph{Other classifiers.} As baselines I also use Gaussian naive Bayes, linear and quadratic
+discriminant analysis (LDA, QDA) and $k$-nearest neighbors \citep{hastie2009,bishop2006}.
+
+\begin{plainbox}{How the results are measured}
+\textbf{Log loss} (the main score) averages $-\log$ of the probability the model gave to what actually
+happened, so confident wrong predictions cost a lot. Lower is better; always saying 50\% scores 0.693.
+On WaniKani the scheduler baseline scores 0.360 and the best model 0.336, 7\% less.
+\textbf{AUC}: pick one review I got right and one I got wrong; AUC is the chance the model rates the
+right one higher (0.5 is a coin flip, 1.0 perfect). \textbf{Brier score}: average squared gap between
+predicted probability and outcome (lower is better). \textbf{95\% confidence intervals} come from the
+\emph{bootstrap} \citep{efron1979}: rebuild the data many times by sampling items with replacement,
+redo the comparison, and keep the middle 95\% of answers. Whole items are resampled together
+(\citealp{cameron2008}) because reviews of the same item are related. An interval for a difference
+that excludes 0 means the difference is unlikely to be luck.
+\end{plainbox}
+
+% ---------------------------------------------------------------------------------------------
+\section{Data Collection, Extraction and Cleaning}
+\label{sec:data}
+
+\paragraph{Sources.} The app's Postgres database (Supabase) holds two review logs with one row per
+review: \texttt{reviews\_log} for WaniKani (stage before and after, wrong meaning and reading answers)
+and \texttt{vocab\_review\_log} for the SM-2 deck (right or wrong, stored wait before and after). A
+third table, \texttt{answer\_events}, has recorded every answer since October 13 with the text typed
+and the time taken. Item details come from WaniKani (type, level, parts, lesson time and its list of
+visually similar kanji) and the KANJIDIC2 dictionary \citep{kanjidic2} (stroke count, newspaper
+frequency). Table~\ref{tab:data} summarizes the data, about three times what the proposal had.
+
+\begin{table}[tbp]
+\centering\small
+\caption{The data (September 25 to December 7, 2026).}
+\label{tab:data}
+\begin{tabular}{lrr}
+\toprule
+ & WaniKani & SM-2 vocabulary \\
+\midrule
+Reviews logged & 1,946 & 1,790 \\
+Items & 427 & 310 cards (155 words $\times$ 2) \\
+Study days & 39 & 31 \\
+Overall recall rate & 86.7\% & 74.5\% \\
+Spaced reviews used for modeling & 1,752 & 886 \\
+Answers with text and timing (from Oct 13) & 2,751 & 341 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Extraction.} SQL queries compute, per review, the real gap since the item's previous review
+($\dt$, from timestamps), its past right and wrong counts, and the item's details. Every feature must
+be known \emph{before} the answer, or the model would be cheating: ``kanji in this word I already
+know'' counts only kanji started before that review. The first export also silently shifted columns,
+because the SQL function joining fields (\texttt{concat\_ws}) skips empty values and first reviews
+have no gap; a check of fields per row caught it.
+
+\paragraph{Cleaning.} Four problems needed fixing.
+\begin{enumerate}
+\item \emph{SM-2's stored wait is not the real gap.} 174 vocabulary reviews (61 words) show a stored
+wait over 30 days, and 30 over 180 days, yet their median real gap was 3.0 days; 64.5\% of vocabulary
+reviews happened more than half a day early, because the app lets me study a deck early. Models use
+the real gap; the stored wait is used only as ``what the scheduler thinks.''
+\item \emph{Same-session repeats.} After a miss, the SM-2 deck shows the card again minutes later.
+These 594 repeats test short-term memory, so I keep only \emph{spaced reviews}, at least an hour after
+the item's previous review. Without them and 310 first reviews (no previous review), 886 vocabulary
+reviews remain.
+\item \emph{First reviews after a lesson.} For the 233 WaniKani items whose first logged review is at
+stage 1, the gap is measured from the lesson (median 1.03 days) and flagged \emph{after-lesson}. These
+are the hardest reviews (60.9\% correct vs.\ 90.8\% for the rest). The other 194 items were started
+before logging began, so their first logged review is dropped, leaving 1,752 WaniKani reviews.
+\item \emph{Reviews done on the website} would be missing from the log. Only 13 of the 1,519 reviews
+that follow a logged review (0.9\%) start at a stage that doesn't match the previous log entry, so this
+is minor. Reviews are often late (median 1.57 times the scheduled wait), which is normal.
+\end{enumerate}
+
+\paragraph{Population data.} The Duolingo data \citep{settles2016data} has 12.9 million rows, each one
+learner's practice session on one word: time since last seen, past seen and correct counts, and correct
+answers out of total in the session. From a sample of about 1 million rows I kept the 613,272 sessions
+with a gap of at least an hour and expanded them into 1,117,406 individual answers (89.7\% correct,
+median gap 3.5 days).
+
+\begin{figure}[tbp]
+\centering
+\includegraphics[width=0.9\linewidth]{forgetting_curves.png}
+\caption{Share of spaced reviews answered correctly, grouped by time since the item's previous review
+(groups with at least 10 reviews; 95\% intervals). The curves look flat because the schedulers give
+strong items long gaps and weak items short ones.}
+\label{fig:curves}
+\end{figure}
+
+\paragraph{A first look, and a trap.} Figure~\ref{fig:curves} seems to say I barely forget: recall
+after two weeks looks like recall after one day. But the scheduler \emph{chooses} each gap from how
+well I know the item, so long gaps happen only for well-known items. The chart compares different
+kinds of items, not one item over time. This is why the models use each item's history as well as the
+gap, and (Section~\ref{sec:sim}) it limits what any model fit to such data can learn. Kanji are the
+hardest WaniKani items (78.8\% correct vs.\ 88.2\% for radicals and 90.2\% for vocabulary), and their
+mistakes are mostly readings (17.5\% of kanji reviews) rather than meanings (5.6\%). On the vocabulary
+deck, recognition and production look the same (72.9\% vs.\ 73.4\%).
+
+% ---------------------------------------------------------------------------------------------
+\section{Methodology}
+\label{sec:method}
+
+\begin{figure}[tbp]
+\centering
+\begin{tikzpicture}[
+  box/.style={draw, rounded corners=2pt, fill=gray!8, align=center, font=\small,
+              minimum height=1.15cm, text width=3.0cm, inner sep=3pt},
+  side/.style={draw, rounded corners=2pt, fill=blue!5, align=center, font=\small,
+               minimum height=1.15cm, text width=3.0cm, inner sep=3pt},
+  arr/.style={-{Stealth[length=2mm]}, semithick},
+  node distance=0.55cm and 0.55cm]
+\node[box] (logs) {\textbf{Review logs}\\WaniKani, SM-2 deck, typed answers};
+\node[box, right=of logs] (clean) {\textbf{Cleaning}\\real gaps,\\spaced reviews,\\lesson gaps};
+\node[box, right=of clean] (feat) {\textbf{Features}\\history, gap, item, look-alikes, timing};
+\node[box, right=of feat] (models) {\textbf{Models}\\logistic, half-life, FSRS, 4 classifiers};
+\node[side, below=0.8cm of models] (eval) {\textbf{Evaluation (H1)}\\date split, weekly check, bootstrap};
+\node[side, below=0.8cm of feat] (hyp) {\textbf{Hypotheses H2--H4}\\weights, typed answers, clusters};
+\node[side, below=0.8cm of clean] (pop) {\textbf{Transfer}\\Duolingo model as a starting point};
+\node[side, below=0.8cm of logs] (sim) {\textbf{Simulation}\\fitted model plays the learner};
+\draw[arr] (logs) -- (clean);
+\draw[arr] (clean) -- (feat);
+\draw[arr] (feat) -- (models);
+\draw[arr] (models) -- (eval);
+\draw[arr] (feat) -- (hyp);
+\coordinate (low) at ($(sim.south)+(0,-0.45)$);
+\draw[semithick] (models.east) -- ++(0.3,0) coordinate (r) -- (r |- low) -- (low);
+\draw[arr] (pop.south |- low) -- (pop.south);
+\draw[arr] (low) -- (sim.south);
+\end{tikzpicture}
+\caption{The steps of the project.}
+\label{fig:pipeline}
+\end{figure}
+
+Figure~\ref{fig:pipeline} shows the method at a glance.
+
+\paragraph{Features.} Features come in groups, so a whole group can be removed to see what it adds:
+\emph{time} (log of the gap $\dt$; HLR uses $\dt$ itself);
+\emph{history} ($\log(1+\text{times right})$, $\log(1+\text{times wrong})$, whether the previous review
+was right, and the WaniKani after-lesson flag);
+\emph{scheduler state} (WaniKani stage, or SM-2 stored wait);
+\emph{item} (WaniKani type, level, strokes, parts and characters; for vocabulary, word length, number
+of kanji, rarity of the rarest kanji, largest stroke count, kanji not yet known, and English meanings);
+\emph{skill} (vocabulary: a production indicator, and that indicator times the log gap measured from 3
+days, which lets production fade at a different speed);
+\emph{similarity} (WaniKani: $\log(1+s)$, where $s$ counts the item's visually similar kanji I have
+also studied, such as \ja{未} ``not yet'' and \ja{末} ``end'', or \ja{人} ``person'' and \ja{入}
+``enter''); and an optional \emph{response time} (log time taken at the item's \emph{previous} review,
+flagged when that review predates October 13). The similarity feature gives H3 the direct measurement
+the proposal review asked for.
+
+\paragraph{Testing prediction fairly (H1).} Models are tested only on data they did not learn from.
+Each log is split by date: reviews before November 23 train the models (642 vocabulary, 1,266
+WaniKani) and the rest test them (244 vocabulary reviews of 84 words, 70.1\% correct; 486 WaniKani
+reviews of 209 items, 85.0\% correct), so no model learns from an item's future. The \emph{scheduler
+baseline} predicts the training success rate of the review's WaniKani stage or SM-2 wait group (0, 1,
+2--6, 7--30, over 30 days), each rate pulled slightly toward the overall rate (as if every group had
+four extra average reviews) so a rare group can't predict exactly 0\% or 100\%. It is the best one can
+do with only the scheduler's information. The \emph{constant baseline} predicts the overall training
+rate. H1 holds if a model's test log loss is lower than the scheduler baseline's with a 95\% interval
+entirely below zero. A \emph{weekly rolling check} repeats this for each week from October 19 to
+November 30 (train on everything before the week, test on the week) and pools all weeks with at least
+30 reviews.
+
+\paragraph{FSRS} is fit with its official optimizer \citep{pyfsrs} on the training period's full
+review histories (FSRS updates after every review, so it also sees first reviews and same-session
+repeats), counting a WaniKani lesson as a correct review. Each card is then replayed and the
+prediction just before each test review is scored like every other model.
+
+\paragraph{Testing H2 and H3 with weights.} For H2, the logistic model is fit to all spaced vocabulary
+reviews; if production fades faster, the production $\times$ gap weight should be negative. (Only the
+vocabulary deck separates recognition from production; WaniKani's meaning/reading split is a different
+distinction.) For H3, the model is fit to all kanji reviews; the similarity weight should be negative.
+Each weight gets a 95\% interval from 1,000 bootstrap refits with Newton's method. The classical
+likelihood-ratio test, which assumes independent reviews, is reported for comparison.
+
+\paragraph{Testing H3 with the text of wrong answers.} For each wrong kanji answer I check whether it
+is exactly the meaning (meaning questions) or reading (reading questions) of one of that kanji's
+studied look-alikes. Many kanji share readings, so chance matches are possible. If $K_i$ of the $N_i$
+other kanji I had studied would also match, the chance that $L_i$ random kanji (as many as the item's
+look-alikes) include a match is
+\begin{equation}
+q_i = 1 - \binom{N_i-K_i}{L_i}\Big/\binom{N_i}{L_i}.
+\end{equation}
+The sum of $q_i$ is the number of matches expected by chance; the $p$-value comes from 100,000
+simulated sets of chance outcomes.
+
+\paragraph{Finding item groups (H4).} Each item is described by its success, meaning-miss and
+reading-miss rates (WaniKani) or its success rate in each direction (vocabulary), each pulled toward
+the average as if the item had four extra average reviews, $\tilde r = (\text{correct} +
+4\bar r)/(n+4)$, so two-out-of-two doesn't count as certain. A Gaussian mixture is fit for
+$K=1,\dots,8$ and BIC picks $K$. Groups are found from the \emph{first half} of the training period; the
+logistic model with group labels is trained on the \emph{second half} and compared with the same model
+without them on the same reviews (Section~\ref{sec:pitfalls}, item 1 explains why). Items with fewer than
+two first-half reviews get an ``unclustered'' label.
+
+\paragraph{Transfer from Duolingo.} Population weights use only the three shared features (log gap,
+$\log(1+\text{times right})$, $\log(1+\text{times wrong})$) on their natural scales, so a weight means
+the same thing in both data sets. Equation~\ref{eq:prior} is solved by Newton's method, with $\lambda$
+chosen from $\{0, 0.001, \dots, 10\}$ on the last quarter of the training period.
+
+\paragraph{Simulating schedulers.} My logs only show what happened under the schedules I followed, so a
+fitted model plays the learner instead. 150 real WaniKani items (10 new per day for 15 days) are studied
+for 90 days under WaniKani's ladder (a miss drops one stage, or two from the fifth stage up), standard
+SM-2, and two \emph{threshold} schedulers that review when a model predicts recall has fallen to a target
+$r^*$ between 70\% and 95\%: one uses my logistic model, the other FSRS. Each simulated answer is a
+weighted coin flip with the learner's probability. To avoid a rigged contest, three learners are used in
+turn, all fit to my WaniKani reviews: the logistic model, half-life regression and FSRS. Each of 20 runs
+records reviews per item and \emph{retention} (the learner's chance of recall averaged over all items
+and days). A better scheduler reaches the same retention with fewer reviews.
+
+\paragraph{Implementation.} Logistic regression, half-life regression, the population-prior model, the
+scores, the bootstrap and the simulator are my own NumPy code; scikit-learn supplies the mixture model
+and comparison classifiers and confirms my logistic regression (same weights within $5\times10^{-3}$
+with gradient ascent, $10^{-7}$ with Newton); py-fsrs supplies FSRS.
+
+\FloatBarrier
+% ---------------------------------------------------------------------------------------------
+\section{Evaluation and Results}
+
+\begin{table}[tbp]
+\centering\small
+\caption{Summary of findings.}
+\label{tab:summary}
+\begin{tabular}{p{4.1cm}p{2.7cm}p{8.4cm}}
+\toprule
+Question & Answer & Main evidence \\
+\midrule
+H1: Does a fitted model beat the scheduler? & Yes on WaniKani; no on vocabulary &
+WaniKani log loss 0.336 vs.\ 0.360; better in 5 of 6 weekly checks. Nothing beats a flat average on
+vocabulary. \\
+H2: Is production forgotten faster? & No, if anything slower & The production $\times$ gap weight is
+positive, $+0.139$ [$+0.047$, $+0.268$]. \\
+H3: Do look-alike kanji cause mistakes? & Yes, by mix-ups & 26 wrong answers named the look-alike vs.\
+0.7 expected by chance; the effect on overall recall is weak. \\
+H4: Do item groups help? & Slightly, on WaniKani & Log loss 0.344 vs.\ 0.350 with groups; no help on
+vocabulary. \\
+Does a Duolingo model transfer? & No & Worse than my own model; Duolingo recall barely depends on time.
+\\
+Would the best predictor schedule better? & No & It needs 58\% more reviews than WaniKani's ladder for
+the same retention. \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[tbp]
+\centering\footnotesize
+\caption{Test-period scores (lower log loss and Brier are better; higher AUC is better). The last
+column is the change in log loss vs.\ the scheduler baseline with its 95\% interval; negative is better.
+The ``2nd half'' rows are the fair comparison for H4.}
+\label{tab:models}
+\begin{tabular}{lcccl}
+\toprule
+Model & Log loss & AUC & Brier & $\Delta$ log loss vs.\ scheduler [95\% CI] \\
+\midrule
+\multicolumn{5}{l}{\textit{WaniKani (486 test reviews, 209 items)}} \\
+Constant (training recall rate) & 0.426 & 0.500 & 0.128 & $+$0.066 [$+$0.046, $+$0.089] \\
+Scheduler state (baseline) & 0.360 & 0.770 & 0.110 & --- \\
+\textbf{Logistic regression (ours)} & \textbf{0.336} & \textbf{0.838} & 0.104 & $-$0.024 [$-$0.045, $-$0.002] \\
+\quad + response time & \textbf{0.331} & 0.832 & 0.101 & $-$0.029 [$-$0.049, $-$0.007] \\
+Half-life regression (ours) & 0.337 & 0.822 & 0.104 & $-$0.022 [$-$0.050, $+$0.004] \\
+LR, 2nd half of training only & 0.350 & 0.821 & 0.110 & $-$0.010 [$-$0.032, $+$0.013] \\
+\quad + item clusters (H4) & 0.344 & 0.828 & 0.108 & $-$0.016 [$-$0.037, $+$0.007] \\
+LDA & 0.336 & 0.833 & 0.102 & $-$0.024 [$-$0.049, $+$0.003] \\
+QDA (regularized) & 0.388 & 0.821 & 0.119 & $+$0.028 [$-$0.027, $+$0.085] \\
+Gaussian naive Bayes & 0.546 & 0.805 & 0.146 & $+$0.186 [$+$0.075, $+$0.314] \\
+$k$-NN ($k$=90) & 0.361 & 0.796 & 0.111 & $+$0.001 [$-$0.018, $+$0.022] \\
+FSRS-6, fit on training period & 0.443 & 0.567 & 0.131 & $+$0.084 [$+$0.047, $+$0.123] \\
+FSRS-6, default parameters & 0.452 & 0.585 & 0.132 & $+$0.092 [$+$0.051, $+$0.137] \\
+\midrule
+\multicolumn{5}{l}{\textit{SM-2 vocabulary (244 test reviews, 84 words)}} \\
+Constant (training recall rate) & 0.615 & 0.500 & 0.211 & $-$0.019 [$-$0.042, $+$0.002] \\
+Scheduler state (baseline) & 0.634 & 0.450 & 0.218 & --- \\
+Logistic regression (ours) & 0.618 & 0.527 & 0.213 & $-$0.015 [$-$0.047, $+$0.014] \\
+\quad + response time & 0.636 & 0.540 & 0.218 & $+$0.003 [$-$0.044, $+$0.047] \\
+Half-life regression (ours) & 0.713 & 0.505 & 0.246 & $+$0.080 [$+$0.010, $+$0.150] \\
+LR, 2nd half of training only & 0.626 & 0.557 & 0.216 & $-$0.008 [$-$0.057, $+$0.039] \\
+\quad + item clusters (H4) & 0.651 & 0.527 & 0.227 & $+$0.017 [$-$0.038, $+$0.072] \\
+LDA & 0.629 & 0.525 & 0.216 & $-$0.004 [$-$0.047, $+$0.036] \\
+QDA (regularized) & 0.620 & 0.580 & 0.214 & $-$0.014 [$-$0.051, $+$0.024] \\
+Gaussian naive Bayes & 0.723 & 0.495 & 0.251 & $+$0.090 [$+$0.025, $+$0.152] \\
+$k$-NN ($k$=30) & \textbf{0.604} & \textbf{0.601} & 0.206 & $-$0.030 [$-$0.065, $+$0.004] \\
+FSRS-6, fit on training period & 0.758 & 0.512 & 0.240 & $+$0.125 [$+$0.039, $+$0.221] \\
+FSRS-6, default parameters & 0.838 & 0.503 & 0.249 & $+$0.204 [$+$0.092, $+$0.330] \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Table~\ref{tab:summary} gives the short answers; Table~\ref{tab:models} has every model's scores.
+
+\subsection{H1: Can a model beat the scheduler?}
+
+\paragraph{On WaniKani, yes.} Logistic regression lowers test log loss from 0.360 to 0.336 and raises
+AUC from 0.77 to 0.84, with an improvement interval of $[-0.045,-0.002]$, entirely below zero. Given
+one review I will get right and one I will miss, the model flags the risky one 84\% of the time,
+against 77\% for the stage alone. Half-life regression does almost as well, and LDA, also a
+straight-line model, ties. The strongest weights (per standard deviation of each feature) are the
+after-lesson flag ($-0.60$), the gap ($-0.37$) and past mistakes ($-0.27$): once history is accounted
+for, time \emph{does} matter, though Figure~\ref{fig:curves} hid it. The median predicted half-life on
+the test period is 25 days. Naive Bayes ranks well (AUC 0.81) but its probabilities are badly
+calibrated, because it treats related features (times right, times wrong) as independent and counts
+the same evidence twice.
+
+\paragraph{On the vocabulary deck, no.} No model beats even the constant baseline with confidence. The
+scheduler's information is \emph{worse} than a constant (AUC 0.45, below a coin flip), consistent with
+the stored wait having little to do with the real gap. Half-life regression does poorly (0.713) because
+it insists recall is near 100\% right after a review, while many of these words are not well learned
+even then (70\% of test reviews correct). $k$-nearest neighbors does best (0.604, AUC 0.60), with an
+interval that nearly excludes zero.
+
+\begin{figure}[tbp]
+\centering
+\includegraphics[width=0.9\linewidth]{rolling.png}
+\caption{Weekly rolling check: test log loss on each week for models trained on everything before it
+(lower is better; the week of November 2 had too few reviews).}
+\label{fig:rolling}
+\end{figure}
+
+\paragraph{The WaniKani result holds week by week.} Logistic regression beats the scheduler baseline in
+five of six weeks (Figure~\ref{fig:rolling}); over all 1,330 test reviews its log loss is 0.354 vs.\
+0.370, an improvement of $-0.016$ $[-0.030,-0.001]$. Half-life regression also wins five of six weeks
+($-0.015$, $[-0.033,+0.003]$). On vocabulary, logistic regression wins three of six weeks and is no
+better overall ($+0.012$, $[-0.013,+0.039]$).
+
+\paragraph{FSRS does poorly on this data.} FSRS is clearly worse than the scheduler baseline on both
+logs (WaniKani 0.443, AUC 0.57; vocabulary 0.758) and loses in the rolling check too ($+0.035$,
+$[+0.010,+0.060]$). Its fitted settings beat its defaults, so the fitting works; the model just suits
+this data poorly. It knows nothing about the items (it cannot tell a radical from a kanji), it treats
+the 194 items started before logging as brand new, and it was designed for Anki's day-scale gaps rather
+than WaniKani's 4- and 8-hour waits (Section~\ref{sec:pitfalls}, item 5). With one learner and 1,266
+training reviews, knowing the item matters more.
+
+\paragraph{Answer time helps a little.} Items I answered slowly last time are recalled less often
+(93.5\%, 92.7\% and 86.2\% for the fastest, middle and slowest thirds). Adding the previous answer time
+lowers WaniKani log loss from 0.336 to 0.331 ($-0.005$, $[-0.010,+0.000]$, at the edge of
+significance). It covers 86\% of WaniKani test reviews but only 26\% of vocabulary ones, where it does
+not help.
+
+\begin{figure}[tbp]
+\centering
+\includegraphics[width=0.78\linewidth]{calibration.png}
+\caption{Calibration on the test period: each point compares the average prediction for a fifth of the
+reviews with how often I was actually right. Good calibration sits on the diagonal; on vocabulary,
+half-life regression predicts too high.}
+\label{fig:calib}
+\end{figure}
+
+\subsection{H2: Is production forgotten faster than recognition?}
+
+No; if anything the reverse. The production $\times$ gap weight is $+0.139$ per unit of log-gap,
+interval $[+0.047,+0.268]$ (886 reviews, 139 words): production holds up slightly \emph{better} as the
+gap grows. At a 3-day gap the two are about equal (production's own weight is $-0.063$), and
+Figure~\ref{fig:curves} shows production behind under a day and slightly ahead between 8 and 45 days.
+The likelihood-ratio test is less certain ($p=0.17$) because it assumes independent reviews, while a
+word's two cards are usually reviewed together; the bootstrap keeps those pairs together, which makes
+the within-word comparison more precise. H2 is rejected. A likely reason is that typing from memory is
+effortful recall, which strengthens memory more \citep{cepeda2006}.
+
+\subsection{H3: Do look-alike kanji cause mistakes?}
+
+\paragraph{Effect on overall recall: weak.} Kanji with a studied look-alike were answered correctly
+75.1\% of the time (185 reviews) vs.\ 80.9\% (330) without one. After accounting for history, time,
+level and strokes, the similarity weight is $-0.358$, interval $[-0.876,+0.079]$: negative in 96\% of
+bootstrap samples, but including zero ($p=0.11$; 468 reviews of 91 kanji).
+
+\paragraph{What I actually typed: strong.} Of 124 wrong kanji answers since October 13, 53 were on kanji
+with a studied look-alike, and 26 of those were exactly the look-alike's meaning or reading
+(Table~\ref{tab:confusion}), against 0.70 expected by chance ($p<10^{-5}$). Asked for \ja{午}
+(``noon''), for instance, I answered ``cow'', which is \ja{牛}. Meaning mistakes were almost all of this
+kind (13 of 15, with 0.00 expected, since meanings are rarely shared), reading mistakes less so (13 of
+38, with 0.70 expected). Counting each kanji only once, 10 of 16 kanji with a studied look-alike had such
+a mistake, against 0.69 expected ($p<10^{-5}$). The confusion behind H3 is real; it barely moves overall
+recall because only 7 pairs are involved. One caution: \ja{左}/\ja{右} mean ``left''/``right'', opposites
+in meaning as well as shape, so not every mix-up is purely visual.
+
+\begin{table}[tbp]
+\centering\small
+\caption{Wrong answers that named a studied look-alike, by kanji pair.}
+\label{tab:confusion}
+\begin{tabular}{clc}
+\toprule
+Pair & Example wrong answers (kanji asked $\to$ answer belonging to its look-alike) & Mistakes \\
+\midrule
+\ja{左} / \ja{右} & \ja{左}: ``right'', \ja{ゆう}; \quad \ja{右}: \ja{さ} & 11 \\
+\ja{午} / \ja{牛} & \ja{午}: ``cow'', \ja{うし}, \ja{ぎゅう}; \quad \ja{牛}: \ja{ご} & 5 \\
+\ja{万} / \ja{方} & \ja{万}: ``direction'', \ja{ほう}; \quad \ja{方}: \ja{まん} & 3 \\
+\ja{去} / \ja{先} & \ja{去}: ``before'', ``previous'' & 3 \\
+\ja{止} / \ja{正} & \ja{止}: ``correct'' & 2 \\
+\ja{水} / \ja{氷} & \ja{氷}: ``water'' & 1 \\
+\ja{先} / \ja{生} & \ja{先}: \ja{せい} & 1 \\
+\midrule
+\multicolumn{2}{l}{Total (vs.\ 0.70 expected by chance)} & 26 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{H4: Do items fall into helpful groups?}
+
+\begin{figure}[tbp]
+\centering
+\includegraphics[width=0.8\linewidth]{clusters.png}
+\caption{Item groups from the training period. Left: BIC by number of groups (lowest is best). Right:
+items on the two main directions of variation (principal components), colored by group.}
+\label{fig:clusters}
+\end{figure}
+
+Slightly, on WaniKani. On the whole training period BIC picks 8 WaniKani groups (249 items) and 3
+vocabulary groups (132 words) (Figure~\ref{fig:clusters}). The WaniKani groups are: two large easy
+groups at low and middle stages (68 and 45 items, 94\% correct), easy high-stage items (45), a
+meaning-trouble group (28 items, 12\% meaning misses) and a more extreme one (11, 20\%), a
+reading-trouble group (33, 19\% reading misses) and a more extreme one (10, 27\%), and a small group with
+both problems (9). The first principal component (50\% of the variation) is essentially ``overall
+difficulty''. The vocabulary groups are weak (48 words, 67\% correct), middling (34, 72\%) and strong
+(50, 82\%), with recognition and production identical within each, which agrees with H2. As features,
+groups from the first half of training (8 WaniKani, 5 vocabulary) lower WaniKani log loss from 0.350 to
+0.344 against the same model on the same reviews: $-0.006$, $[-0.009,-0.002]$, small but consistent. On
+vocabulary they do not help ($+0.025$, $[-0.006,+0.057]$). Most of what the groups capture is already in
+each item's own history.
+
+\begin{table}[tbp]
+\centering\small
+\begin{minipage}[t]{0.47\linewidth}
+\centering
+\caption{Removing one feature group from the WaniKani model (positive = the group was helping).}
+\label{tab:ablation}
+\begin{tabular}{lcc}
+\toprule
+Removed & $\Delta$ log loss & 95\% CI \\
+\midrule
+History & $+$0.041 & [$+$0.026, $+$0.056] \\
+Item features & $+$0.010 & [$+$0.002, $+$0.018] \\
+Time ($\log\dt$) & $+$0.004 & [$-$0.000, $+$0.009] \\
+Similarity & $-$0.000 & [$-$0.003, $+$0.003] \\
+Scheduler stage & $-$0.002 & [$-$0.004, $-$0.000] \\
+\bottomrule
+\end{tabular}
+\end{minipage}\hfill
+\begin{minipage}[t]{0.49\linewidth}
+\centering
+\caption{Starting from the Duolingo model: test log loss (AUC), three shared features only.}
+\label{tab:pop}
+\begin{tabular}{lcc}
+\toprule
+Model & WaniKani & Vocabulary \\
+\midrule
+Duolingo alone & 0.415 (0.63) & 0.703 (0.52) \\
+My data alone & 0.380 (0.75) & 0.623 (0.52) \\
+Personalized & 0.415 (0.63) & 0.623 (0.53) \\
+\quad chosen $\lambda$ & 10 & 0.3 \\
+\bottomrule
+\end{tabular}
+\end{minipage}
+\end{table}
+
+\subsection{Which information matters most?}
+
+Removing one feature group at a time (Table~\ref{tab:ablation}) shows that the item's history matters
+most, then the item's features, then the gap. Removing the scheduler's stage slightly \emph{improves} the
+model: the stage is computed from the history, so it adds nothing once the history is in. For vocabulary,
+removing any one group makes no measurable difference.
+
+\subsection{Does a model of other learners transfer to me?}
+
+No (Table~\ref{tab:pop}). The Duolingo model is worse than mine on both logs: by $+0.035$
+$[+0.020,+0.050]$ on WaniKani and by $+0.080$ $[+0.019,+0.143]$ on vocabulary. Pulling toward it never helps: on WaniKani
+the validation step chose a strong pull ($\lambda=10$) that simply reproduced Duolingo's error, and on
+vocabulary the personalized model equals mine. Duolingo's weight on the log gap is $-0.045$, against
+$-0.202$ for my WaniKani reviews and $-0.189$ for my vocabulary, and its weight on past correct answers is
+$0.27$ against $1.11$ and $0.45$. In Duolingo's data, recall barely depends on the gap or on past success,
+so the population model says I forget less, and gain less from practice, than I really do. Duolingo
+learners mostly study European languages, often reviewing inside lessons, which is very different from
+learning kanji from scratch.
+
+\subsection{Does a better predictor make a better scheduler?}
+\label{sec:sim}
+
+\begin{figure}[tbp]
+\centering
+\includegraphics[width=\linewidth]{simulation.png}
+\caption{Scheduler simulation, one panel per simulated learner: reviews per item over 90 days (log scale)
+vs.\ average chance of remembering; up and to the left is better. Lines trace the threshold schedulers as
+the target $r^*$ goes from 0.70 to 0.95; the square and triangle are WaniKani's ladder and SM-2 (95\%
+intervals too small to see).}
+\label{fig:sim}
+\end{figure}
+
+H1 shows my model \emph{predicts} recall better than the WaniKani stage. Letting it \emph{schedule}
+reviews would not work (Figure~\ref{fig:sim}):
+\begin{itemize}
+\item With the logistic model as the learner, WaniKani's ladder averages 93.3\% recall with 8.4 reviews
+per item; the threshold scheduler built on that \emph{same} model needs 13.3 for the same recall (58\%
+more), and 33\% more than SM-2 at its recall.
+\item With half-life regression as the learner, it still needs 22\% more than WaniKani's ladder and 6\%
+more than SM-2.
+\item Only with FSRS as the learner does a threshold scheduler match the ladder, and only FSRS's own (8.1
+vs.\ 8.2 reviews per item at 95.4\% recall); SM-2 does better still there (95.8\% with 6.3 reviews).
+\end{itemize}
+In the logistic and half-life models, every correct review helps equally whenever it happens, so a
+learner built from them rewards many quick, nearly risk-free early reviews (exactly what WaniKani's
+4- and 8-hour steps provide) and punishes the mistakes that come from waiting until recall drops. FSRS
+includes the spacing effect and ranks the schedulers differently. The models learned no spacing effect
+because my data cannot show one: the scheduler picks each gap from the item's history
+(Figure~\ref{fig:curves}), so the effect of a longer gap is tangled up with how well the item was known.
+A model can predict which reviews will fail without capturing \emph{how} reviewing builds memory, and a
+simulated comparison of schedulers is only as believable as the learner model inside it. Threshold
+rules are also not optimal for every goal \citep{tabibian2019}; the comparison is deliberately simple.
+
+% ---------------------------------------------------------------------------------------------
+\section{Pitfalls Found and Fixed}
+\label{sec:pitfalls}
+
+Five mistakes would have changed the results.
+\begin{enumerate}
+\item \textbf{Leakage in the item groups.} The first H4 test found groups on the whole training period
+and trained on the same reviews, making WaniKani log loss much \emph{worse} (0.466, AUC 0.49). Three
+groups, plus the unclustered items, had 100\% correct answers in training because they were defined by
+those very answers, so the model learned that membership guaranteed success. This \emph{leakage} of
+answer information into features was fixed by finding groups in the first half of training and fitting
+on the second.
+\item \textbf{Mixture models fitting spikes.} With raw rates and whole-number item features (stroke count
+is 0 for every non-kanji), the mixture placed tiny groups on repeated values and BIC kept improving as
+groups were added. Shrinking the rates toward the average and clustering only on performance gave
+sensible groups.
+\item \textbf{Bootstrap refits that stopped too early.} The first H2 bootstrap used gradient ascent with a
+fixed number of steps. With correlated features it had not finished, so every sample ended near the same
+place and the intervals were too narrow. Newton's method finishes exactly; measuring the gap from 3 days
+also reduced the correlation.
+\item \textbf{Newton steps that blew up.} For the Duolingo-prior model, a far-off start produced huge
+steps (log loss 7.9 in a trial run). Halving each step until the fit improves fixed this.
+\item \textbf{FSRS's whole-day clock.} The FSRS software counts elapsed time in whole days, so a review
+later the same day gets zero time and a predicted recall of exactly 100\%. On WaniKani, 29 test reviews I
+got wrong were predicted above 99.9\%, giving log loss 1.10. Using FSRS's own formula with the real
+fractional time fixed this.
+\end{enumerate}
+A sixth adjustment was about fairness: in early rolling weeks some stages had only a few training reviews,
+so an unadjusted scheduler baseline predicted near 0\% or 100\% and looked worse than it is. Shrinking
+those rates toward the average made the baseline fair and the H1 improvement smaller and more honest.
+
+% ---------------------------------------------------------------------------------------------
+\section{Discussion and Limitations}
+
+The WaniKani result is practically useful: a model of my own history ranks upcoming reviews better than
+the stage ladder (AUC 0.84 vs.\ 0.77), consistently across weeks, so an app could use it to show first the
+due items I am most likely to forget. The simulation warns against also letting it set the waiting times.
+The vocabulary deck had little for a model to use: words from textbook photos with no outside information
+(all JLPT N3), stored waits distorted by early studying, and a small test set (244 reviews). The look-alike
+analysis shows the value of recording actual answers: a regression left H3 uncertain, the typed answers
+settled it.
+
+This is one learner over ten weeks, so the findings describe how \emph{I} forget. Gaps were chosen by the
+schedulers rather than at random, which limits what the models (and the simulation) can learn about time.
+Success rates drifted between training and test (WaniKani 87.5\% vs.\ 85.0\%; vocabulary 74.3\% vs.\
+70.1\%), which the rolling check partly addresses. About 1\% of WaniKani reviews are missing, items started
+before logging have incomplete histories, response times exist only from mid-October, and several
+hypotheses were tested without a multiple-comparison correction, so borderline results (the single-split H1
+interval and the response-time gain) deserve less weight than the rolling check and the confusion test.
+
+% ---------------------------------------------------------------------------------------------
+\section{Conclusion and Future Work}
+
+A model of my own reviews beats WaniKani's stage at predicting what I will forget, but not at deciding
+when I should review, because neither the model nor the data it learned from captures the spacing effect.
+The natural next step is for the app to \emph{randomize} review timing slightly, showing a random subset
+of reviews somewhat earlier or later than the ladder says. That would separate the gap from how well an
+item is known, let the spacing effect be measured from my own data, and allow a learner model with that
+effect to drive a scheduler with some confidence. More data would also settle H3's effect on overall recall
+and give the vocabulary models more to work with.
+
+% ---------------------------------------------------------------------------------------------
+\begin{thebibliography}{99}
+\small
+
+\bibitem[Bishop(2006)]{bishop2006}
+Bishop, C.~M. (2006). \emph{Pattern Recognition and Machine Learning}. Springer.
+
+\bibitem[Cameron et~al.(2008)]{cameron2008}
+Cameron, A.~C., Gelbach, J.~B., \& Miller, D.~L. (2008). Bootstrap-based improvements for inference
+with clustered errors. \emph{Review of Economics and Statistics}, 90(3), 414--427.
+
+\bibitem[Cepeda et~al.(2006)]{cepeda2006}
+Cepeda, N.~J., Pashler, H., Vul, E., Wixted, J.~T., \& Rohrer, D. (2006). Distributed practice in
+verbal recall tasks: A review and quantitative synthesis. \emph{Psychological Bulletin}, 132(3),
+354--380.
+
+\bibitem[Dempster et~al.(1977)]{dempster1977}
+Dempster, A.~P., Laird, N.~M., \& Rubin, D.~B. (1977). Maximum likelihood from incomplete data via
+the EM algorithm. \emph{Journal of the Royal Statistical Society, Series B}, 39(1), 1--38.
+
+\bibitem[Ebbinghaus(1885)]{ebbinghaus1885}
+Ebbinghaus, H. (1885). \emph{\"Uber das Ged\"achtnis}. Duncker \& Humblot. English translation
+(1913): \emph{Memory: A Contribution to Experimental Psychology}.
+
+\bibitem[EDRDG(n.d.)]{kanjidic2}
+Electronic Dictionary Research and Development Group (n.d.). KANJIDIC2 project.
+\url{https://www.edrdg.org/wiki/index.php/KANJIDIC_Project}
+
+\bibitem[Efron(1979)]{efron1979}
+Efron, B. (1979). Bootstrap methods: Another look at the jackknife. \emph{Annals of Statistics},
+7(1), 1--26.
+
+\bibitem[Hastie et~al.(2009)]{hastie2009}
+Hastie, T., Tibshirani, R., \& Friedman, J. (2009). \emph{The Elements of Statistical Learning}
+(2nd ed.). Springer.
+
+\bibitem[Leitner(1972)]{leitner1972}
+Leitner, S. (1972). \emph{So lernt man lernen}. Herder.
+
+\bibitem[Lindsey et~al.(2014)]{lindsey2014}
+Lindsey, R.~V., Shroyer, J.~D., Pashler, H., \& Mozer, M.~C. (2014). Improving students' long-term
+knowledge retention through personalized review. \emph{Psychological Science}, 25(3), 639--647.
+
+\bibitem[Open Spaced Repetition(2026)]{pyfsrs}
+Open Spaced Repetition (2026). py-fsrs: Python package for FSRS, version 6.3.4.
+\url{https://github.com/open-spaced-repetition/py-fsrs}
+
+\bibitem[Pimsleur(1967)]{pimsleur1967}
+Pimsleur, P. (1967). A memory schedule. \emph{The Modern Language Journal}, 51(2), 73--75.
+
+\bibitem[Schwarz(1978)]{schwarz1978}
+Schwarz, G. (1978). Estimating the dimension of a model. \emph{Annals of Statistics}, 6(2),
+461--464.
+
+\bibitem[Settles(2016)]{settles2016data}
+Settles, B. (2016). Data for: A trainable spaced repetition model for language learning. Harvard
+Dataverse. \url{https://doi.org/10.7910/DVN/N8XJME}
+
+\bibitem[Settles and Meeder(2016)]{settles2016}
+Settles, B., \& Meeder, B. (2016). A trainable spaced repetition model for language learning. In
+\emph{Proceedings of ACL 2016}, 1848--1858.
+
+\bibitem[Tabibian et~al.(2019)]{tabibian2019}
+Tabibian, B., Upadhyay, U., De, A., Zarezade, A., Sch\"olkopf, B., \& Gomez-Rodriguez, M. (2019).
+Enhancing human learning via spaced repetition optimization. \emph{Proceedings of the National
+Academy of Sciences}, 116(10), 3988--3993.
+
+\bibitem[Tofugu(n.d.)]{wanikaniapi}
+Tofugu LLC (n.d.). WaniKani API v2 reference. \url{https://docs.api.wanikani.com/}
+
+\bibitem[Wo\'zniak and Gorzela\'nczyk(1994)]{wozniak1994}
+Wo\'zniak, P.~A., \& Gorzela\'nczyk, E.~J. (1994). Optimization of repetition spacing in the
+practice of learning. \emph{Acta Neurobiologiae Experimentalis}, 54, 59--62.
+
+\bibitem[Ye et~al.(2022)]{ye2022}
+Ye, J., Su, J., \& Cao, Y. (2022). A stochastic shortest path algorithm for optimizing spaced
+repetition scheduling. In \emph{Proceedings of KDD 2022}, 4381--4390.
+
+\end{thebibliography}
+
+\end{document}

@@ -1,0 +1,4 @@
+hypothesis,feature,coef,ci_low,ci_high,lr_p,n_reviews,n_items,supported
+H2: production forgets faster with time than recognition (vocab),prod_x_log_dt,0.138779,0.047062,0.268264,0.169811,886,139,False
+H3: kanji with studied look-alikes are recalled less (WaniKani kanji),log_sim,-0.357631,-0.875835,0.079091,0.110736,468,91,False
+"H3b: same, counting only meaning errors (look-alikes are confused by meaning)",log_sim,0.0216,-0.887756,0.945025,0.956441,468,91,False

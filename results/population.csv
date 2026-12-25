@@ -1,0 +1,7 @@
+log,model,log_loss,auc,diff_vs_own,ci_low,ci_high
+SM-2 vocab,Population model alone,0.702786,0.518225,0.080185,0.019373,0.143347
+SM-2 vocab,Your data alone (lam=0),0.622601,0.523031,0.0,0.0,0.0
+SM-2 vocab,Personalized (lam=0.3),0.622976,0.528238,0.000375,-0.009107,0.010404
+WaniKani,Population model alone,0.415473,0.62896,0.035024,0.02032,0.050026
+WaniKani,Your data alone (lam=0),0.380449,0.752579,0.0,0.0,0.0
+WaniKani,Personalized (lam=10),0.415355,0.629722,0.034906,0.020258,0.049878

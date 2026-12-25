@@ -1,0 +1,4 @@
+fit,intercept,log_dt,log_nc,log_nw
+Duolingo population,1.992,-0.045,0.273,-0.503
+"SM-2 vocab, your data alone",1.158,-0.189,0.445,-0.44
+"WaniKani, your data alone",1.499,-0.202,1.109,-0.593

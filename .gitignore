@@ -1,0 +1,11 @@
+# personal review history and the 361 MB Duolingo file stay local
+data/
+__pycache__/
+*.pyc
+# LaTeX build files
+*.aux
+*.log
+*.fls
+*.fdb_latexmk
+*.out
+*.xdv
