@@ -53,7 +53,7 @@ Steps are in the order to build them; each depends on the ones above it.
       updated on each tagged answer.
 - [ ] Start with FSRS's default parameters (it works without training). Refit them on my own history
       once a few hundred clean reviews have built up, and check the fit (log loss, calibration)
-      before switching to the refit.
+      before switching to the refit. Scheduled refits and drift checks come in step 12.
 - [ ] Measure elapsed time in fractional days (py-fsrs counts whole days, so same-day reviews get
       recall 1.0; see the report's pitfall 5).
 - [ ] Pick the target recall (start around 85–90%) with the 10-a-day budget in mind.
@@ -217,7 +217,7 @@ Steps are in the order to build them; each depends on the ones above it.
 - [ ] **Shadow mode:** each planning run logs every candidate model's predicted recall for the items
       it serves, without using them. After a few weeks, compare predictions with actual answers.
 - [ ] Switch step 4's ranking to a model only if it beats FSRS's recall with an interval that excludes
-      zero; retrain weekly after that.
+      zero. Weekly retraining and drift checks come in step 12.
 - Project results, for reference only (WaniKani data, which the app's ranker won't use):
   logistic regression 0.336 test log loss; random forest 0.335 (tie: −0.001 [−0.012, +0.009]);
   gradient-boosted trees 0.355; SVM 0.414. On vocab, none differed from logistic regression. The
@@ -284,8 +284,8 @@ learning project with a known-good baseline to compare against.
 - [ ] Check the Lambda zip still fits under 50 MB with `langgraph`, `langchain-core` and
       `langchain-anthropic` added (plus `langsmith[otel]` in step 11).
 
-### 11. Observability: everything in X-Ray (last)
-Last on purpose: it doesn't make the questions better. It gives control, catches failures like
+### 11. Observability: everything in X-Ray
+Late on purpose: it doesn't make the questions better. It gives control, catches failures like
 step 0's faster, and shows where time goes. All telemetry stays in AWS: no third-party tracing
 service. Every part is within the free tier at this volume.
 
@@ -327,6 +327,42 @@ service. Every part is within the free tier at this volume.
 - Later, only if prompt iteration needs it: removing `LANGSMITH_OTEL_ONLY` and adding a key would
   also send runs to LangSmith, for reading full prompts and testing prompt changes against saved
   runs. Same code. Decided against for now: keep telemetry in AWS.
+
+### 12. Model drift and retraining: weekly SageMaker pipeline
+As I move to harder material (N3 → N2), models fitted on today's answers can go stale. Two things
+are trained on my data, so only those two are monitored and retrained: **FSRS's 21 weights**
+(step 3) and the **ranking model** (step 8). Embeddings and confusable-pair counts are left out.
+
+- [ ] **Log predictions when they're made:** a `predictions` table (item, time, model version,
+      predicted recall), joined to the answers that follow. Step 8's shadow mode writes it.
+- [ ] **Pipeline `weekly-models`, started by EventBridge Scheduler** (SageMaker's
+      `StartPipelineExecution` is a built-in Scheduler target):
+      1. **Prepare data** (processing job): clean answers from Supabase, features (item history,
+         FSRS difficulty, JLPT level, vocab vs grammar), date split with the last 4 weeks held out.
+         Writes to S3, so the training jobs never need database credentials.
+      2. **Train in parallel** (training jobs): logistic regression, random forest, gradient-boosted
+         trees (AWS's prebuilt scikit-learn container), and the FSRS refit (`fsrs[optimizer]`).
+      3. **Evaluate** (processing job): every candidate and the current model on the same held-out
+         weeks: log loss, AUC, calibration gap, item-level bootstrap intervals, as in the project.
+         For FSRS: actual vs target retention. Broken down by JLPT level and vocab vs grammar.
+      4. **Condition step:** promote only if the best candidate beats the current model with an
+         interval that excludes zero, and only with at least ~200 answers in the window.
+      5. **Register** the winner in the SageMaker Model Registry as a new approved version.
+- [ ] **Drift checks, computed in the Evaluate job every week:**
+  - FSRS: actual retention vs target (e.g. 90%); off by more than ~3 points for 2 weeks → refit;
+  - ranking model: rolling log loss vs its value at training time, calibration gap (> ~5 points);
+  - optional: input shift (population stability index on JLPT level, gap length, grammar share).
+- [ ] **Run history:** each run's settings and metrics go to SageMaker's serverless MLflow (no
+      extra charge), which doubles as the drift chart over time. The same numbers go to CloudWatch
+      as custom metrics, with alarms that email me.
+- [ ] **Serving stays in Lambda, no endpoints:** the app loads the latest approved model from S3.
+      Logistic regression coefficients and FSRS weights are plain numbers. A winning tree model is
+      exported to ONNX and run with ONNX Runtime (already in the `embed` function's zip, step 6e).
+      After new FSRS weights are promoted, replay every item's history to recompute its stability,
+      difficulty and due date.
+- Cost: about $0.20 a month weekly (roughly 10–15 instance-minutes per run on `ml.m5.xlarge`).
+  The free tier covers the first 2 months (50 training hours a month). Avoid endpoints, shut down
+  Studio notebooks when done, and remember tuning jobs multiply the training cost.
 
 ## Reference: how question generation works today
 
