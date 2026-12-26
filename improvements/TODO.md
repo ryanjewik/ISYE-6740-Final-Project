@@ -4,6 +4,8 @@ Running list of follow-ups from this project, for the
 [wanikanianiki](https://github.com/ryanjewik/wanikanianiki) app. File paths refer to that repo,
 except those starting with `project/` or `improvements/`, which are in this one.
 
+The whole planned system on one page: [wanikanianiki-architecture.png](wanikanianiki-architecture.png).
+
 ## The plan in one paragraph
 
 Generated questions become the repetition practice for **my own vocab and grammar**. My systems and
