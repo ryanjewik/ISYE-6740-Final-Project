@@ -273,6 +273,26 @@ learning project with a known-good baseline to compare against.
 - [ ] Optional: a Postgres checkpointer, so a run that hits Lambda's 15-minute limit resumes where it
       stopped (uses the psycopg driver, alongside the app's asyncpg).
 
+**Inside the api: grammar details and photo import as LangGraph flows that pause for me**
+Both already have the same shape: a Claude call, a branch, a decision only I can make, sometimes
+another Claude call, then my confirmation. Today they are separate stateless requests, with progress
+kept in fields like `sense_label` and `enriched`.
+- [ ] **Grammar details:** fill in (Claude; later also the kana reading and "commonly confused with"
+      from step 6d) → filled in, or unclear?
+  - unclear: not recognised → ⏸ I fix the pattern; several meanings (e.g. ～ものだ) → ⏸ I pick one,
+    which sets `sense_label` → back to fill in;
+  - filled in → ⏸ I review and edit → confirm → save (`enriched = true`). The embedding is made in
+    the next daily batch (step 6e).
+- [ ] **Photo import:** read the page (Claude vision) → check (ambiguous readings, duplicates already
+      in my deck) → ⏸ I review, fix and drop rows → save the confirmed words.
+- [ ] **How the pauses work on Lambda:** `interrupt()` stops the graph and saves its state with a
+      Postgres checkpointer, keyed by the grammar entry or the upload; my next request resumes it
+      with `Command(resume=...)`. Nothing runs while it waits. The graph's state replaces the
+      hand-written status tracking; new steps are new nodes.
+- [ ] Keep `api` fast: import LangGraph only inside these two routes, not when the function starts,
+      and measure the cold start before and after. The checkpointer adds the psycopg driver next to
+      asyncpg (shared with the optional checkpointer above).
+
 **LangChain: retrieval and tools**
 - [ ] Custom `BaseRetriever`s over my own tables (not LangChain's own pgvector table layout),
       wrapping the queries built earlier: a target's confusion partners (step 6d), its confirmed
