@@ -340,22 +340,32 @@ are trained on my data, so only those two are monitored and retrained: **FSRS's 
       1. **Prepare data** (processing job): clean answers from Supabase, features (item history,
          FSRS difficulty, JLPT level, vocab vs grammar), date split with the last 4 weeks held out.
          Writes to S3, so the training jobs never need database credentials.
-      2. **Train in parallel** (training jobs): logistic regression, random forest, gradient-boosted
-         trees (AWS's prebuilt scikit-learn container), and the FSRS refit (`fsrs[optimizer]`).
-      3. **Evaluate** (processing job): every candidate and the current model on the same held-out
-         weeks: log loss, AUC, calibration gap, item-level bootstrap intervals, as in the project.
-         For FSRS: actual vs target retention. Broken down by JLPT level and vocab vs grammar.
-      4. **Condition step:** promote only if the best candidate beats the current model with an
-         interval that excludes zero, and only with at least ~200 answers in the window.
-      5. **Register** the winner in the SageMaker Model Registry as a new approved version.
-- [ ] **Drift checks, computed in the Evaluate job every week:**
+      2. **Refit and check FSRS first** (training job + check): `fsrs-rs-python`, the FSRS authors'
+         Rust implementation (~2 MB, no PyTorch), installed via `requirements.txt` on AWS's prebuilt
+         scikit-learn image, so no custom container. Input is just the review log (item, time,
+         right/wrong); output is 21 weights. Compare new vs current weights on the held-out weeks
+         (log loss, actual vs target retention) and keep the better. Check once that it agrees
+         with the `fsrs` package used in the project.
+      3. **Train the ranking models in parallel** (training jobs, same prebuilt image): logistic
+         regression, random forest, gradient-boosted trees. FSRS difficulty is one of their inputs,
+         so their features are computed with the FSRS weights kept in step 2.
+      4. **Evaluate** (processing job): every ranking candidate and the current model on the same
+         held-out weeks: log loss, AUC, calibration gap, item-level bootstrap intervals, as in the
+         project. Broken down by JLPT level and vocab vs grammar.
+      5. **Condition step:** promote a model (FSRS weights or ranker) only if it beats the current
+         one with an interval that excludes zero, and only with at least ~200 answers in the window.
+      6. **Register** each winner in the SageMaker Model Registry as a new approved version.
+- [ ] **Drift checks, computed in steps 2 and 4 every week:**
   - FSRS: actual retention vs target (e.g. 90%); off by more than ~3 points for 2 weeks → refit;
   - ranking model: rolling log loss vs its value at training time, calibration gap (> ~5 points);
   - optional: input shift (population stability index on JLPT level, gap length, grammar share).
 - [ ] **Run history:** each run's settings and metrics go to SageMaker's serverless MLflow (no
       extra charge), which doubles as the drift chart over time. The same numbers go to CloudWatch
       as custom metrics, with alarms that email me.
-- [ ] **Serving stays in Lambda, no endpoints:** the app loads the latest approved model from S3.
+- [ ] **Serving stays in Lambda, no endpoints:** the app loads the latest approved model from S3
+      (an `active_models` row points to the current version; cache it between warm invocations).
+      FSRS weights are used by `api` on every answer and by the Plan step; the ranking model only by
+      the Plan step, to score that day's candidate words and grammar.
       Logistic regression coefficients and FSRS weights are plain numbers. A winning tree model is
       exported to ONNX and run with ONNX Runtime (already in the `embed` function's zip, step 6e).
       After new FSRS weights are promoted, replay every item's history to recompute its stability,
